@@ -48,6 +48,36 @@ export function matchScore(label: string, prefix: string): number {
   return 0;
 }
 
+/**
+ * Score of `label` for a mistyped `prefix`: a swapped, missing, extra or wrong letter against the
+ * start of the label. One mistake from 3 letters, two from 6. Below every score of matchScore.
+ */
+export function typoScore(label: string, prefix: string): number {
+  const typed = prefix.toLowerCase();
+  const allowed = typed.length >= 6 ? 2 : typed.length >= 3 ? 1 : 0;
+  if (allowed === 0) return 0;
+  const word = label.toLowerCase();
+  let best = allowed + 1;
+  for (let length = Math.max(1, typed.length - allowed); length <= Math.min(word.length, typed.length + allowed); length++) {
+    best = Math.min(best, editDistance(typed, word.slice(0, length)));
+  }
+  return best <= allowed ? 0.1 / (best + 1) : 0;
+}
+
+// Optimal string alignment distance: insertions, deletions, substitutions and adjacent swaps.
+function editDistance(a: string, b: string): number {
+  const rows = Array.from({ length: a.length + 1 }, (_, i) => Array.from({ length: b.length + 1 }, (_, j) => (i === 0 ? j : j === 0 ? i : 0)));
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let value = Math.min(rows[i - 1]![j]! + 1, rows[i]![j - 1]! + 1, rows[i - 1]![j - 1]! + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) value = Math.min(value, rows[i - 2]![j - 2]! + 1);
+      rows[i]![j] = value;
+    }
+  }
+  return rows[a.length]![b.length]!;
+}
+
 function pathLike(token: string): boolean {
   return token.includes("/") || token.startsWith(".") || token.startsWith("~");
 }
@@ -282,6 +312,22 @@ async function complete(
       items.push(item);
     }
     if (prefix !== "" && (prefixed || exact)) items = items.filter((item) => matches.get(item)! >= 0.9);
+    // Nothing matches as typed: list the nearest misses, like `stauts` for `status`. They are never
+    // chosen on their own, so Enter still runs the line as typed; Tab or the arrow keys pick one.
+    if (items.length === 0 && !exact && !pathLike(prefix)) {
+      const near: [Candidate, number][] = [];
+      for (const candidate of merged.values()) {
+        if (candidate.insert === undefined && UNSAFE.test(candidate.label)) continue;
+        let typo = typoScore(candidate.label, prefix);
+        for (const name of candidate.aliases ?? []) typo = Math.max(typo, 0.9 * typoScore(name, prefix));
+        if (typo > 0) near.push([candidate, typo]);
+      }
+      // Only the fewest mistakes: one wrong letter in `status` should not also bring `stash`.
+      const best = Math.max(0, ...near.map(([, typo]) => typo));
+      for (const [candidate, typo] of near) {
+        if (typo >= best * 0.9) items.push({ ...candidate, score: candidate.score * typo, pick: false, likely: false });
+      }
+    }
     if (items.length === 0 && (!exact || held || here)) return null;
 
     items.sort((a, b) => b.score - a.score || a.label.localeCompare(b.label));

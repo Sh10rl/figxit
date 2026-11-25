@@ -96,7 +96,7 @@ function userSpec(name: string): { file: string; stamp: string } | null {
 }
 
 const userModules = new Map<string, { stamp: string; spec: Promise<Spec | null> }>();
-const carapaceModules = new Map<string, { stamp: string; spec: Promise<Spec | null> }>();
+const carapaceModules = new Map<string, { stamp: string; fig: Promise<Spec | null>; spec: Promise<Spec | null> }>();
 
 // The user's own spec wins; then a tree generated from carapace, merged into the bundled Fig spec;
 // then the bundled Fig spec alone.
@@ -120,16 +120,18 @@ function carapaceSpec(name: string): Promise<Spec | null> {
     carapaceModules.delete(name);
     return bundledSpec(name);
   }
+  // The Fig spec can load later, like an extra downloaded while the engine runs: merge again then.
+  const fig = bundledSpec(name);
   let entry = carapaceModules.get(name);
-  if (entry?.stamp !== tree.stamp) {
-    const spec = bundledSpec(name).then((fig) => {
+  if (entry?.stamp !== tree.stamp || entry.fig !== fig) {
+    const spec = fig.then((base) => {
       try {
-        return mergeCarapace(fig, parseCarapaceTree(readFileSync(tree.file, "utf8")));
+        return mergeCarapace(base, parseCarapaceTree(readFileSync(tree.file, "utf8")));
       } catch {
-        return fig;
+        return base;
       }
     });
-    entry = { stamp: tree.stamp, spec };
+    entry = { stamp: tree.stamp, fig, spec };
     carapaceModules.set(name, entry);
   }
   return entry.spec;

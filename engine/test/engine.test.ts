@@ -12,7 +12,7 @@ import { ICONS } from "../src/brands";
 import { History } from "../src/history";
 import { atuinDb } from "../src/paths";
 import { makeTargets, parseMakefile, parseScripts } from "../src/sources";
-import { matchScore, secretLike, suggest as suggestAsync } from "../src/suggest";
+import { matchScore, secretLike, suggest as suggestAsync, typoScore } from "../src/suggest";
 import { expandAlias } from "../src/generators";
 import { aliasesFor, expandCommandWords, parseAliasFile, parseAliases, type Aliases } from "../src/aliases";
 import { loadSpec, registerSpec } from "../src/specs";
@@ -82,6 +82,32 @@ describe("ranking", () => {
     // coverage only reorders within a level: a long substring match still beats a tight fuzzy one
     expect(matchScore("redeploy-everything-now", "de")).toBeGreaterThan(matchScore("d-s-d", "dsd"));
     expect(matchScore("d-s-d", "dsd")).toBeGreaterThan(matchScore("dev-seed", "dsd"));
+  });
+});
+
+describe("typos", () => {
+  registerSpec("vc", {
+    name: "vc",
+    subcommands: [{ name: "status" }, { name: "stash" }, { name: "checkout" }, { name: "push" }],
+    options: [{ name: "--version" }],
+  });
+  const rows = async (buffer: string) => (await suggest(buffer, buffer.length, "/", historyOf([]), NOW))?.items ?? [];
+
+  test("a swapped, missing, extra or wrong letter still finds the word, from three letters", () => {
+    for (const typed of ["stauts", "sttaus", "statsu", "statu", "statuss", "stxtus"]) expect(typoScore("status", typed)).toBeGreaterThan(0);
+    expect(typoScore("checkout", "chcekotu")).toBeGreaterThan(0);
+    expect(typoScore("push", "pu")).toBe(0);
+    expect(typoScore("status", "zzzzzz")).toBe(0);
+    expect(typoScore("status", "stauts")).toBeLessThan(matchScore("dev-seed", "dsd"));
+  });
+
+  test("near misses show only when nothing matches as typed, and Enter does not pick them", async () => {
+    const missed = await rows("vc stauts");
+    expect(missed.map((i) => i.label)).toEqual(["status"]);
+    expect(missed[0]!.pick).toBe(false);
+    expect((await rows("vc --verison")).map((i) => i.label)).toEqual(["--version"]);
+    expect((await rows("vc st")).map((i) => i.label).sort()).toEqual(["stash", "status"]);
+    expect(await rows("vc xyzzy")).toEqual([]);
   });
 });
 
@@ -1245,6 +1271,9 @@ describe("user specs in ~/.config/figxit/specs", () => {
         expect(await first("tool-g")).toEqual(["mine"]);
         rmSync(join(dir, "tool-g.js"));
         expect(await first("tool-g")).toEqual(["bundled", "fresh"]);
+        // A Fig spec that loads later, like a downloaded extra, is merged again.
+        registerSpec("tool-g", { name: "tool-g", subcommands: [{ name: "downloaded" }] });
+        expect(await first("tool-g")).toEqual(["downloaded", "fresh"]);
       } finally {
         process.env.FIGXIT_CARAPACE_SPECS = saved;
         rmSync(generated, { recursive: true });

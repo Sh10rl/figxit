@@ -74,6 +74,8 @@ console.log(JSON.stringify({
     env: {
       ...process.env,
       FIGXIT_SPECS: "off",
+      FIGXIT_USER_SPECS: join(work, "no-user-specs"),
+      FIGXIT_CARAPACE_SPECS: join(work, "no-carapace-specs"),
       FIGXIT_EXTRAS_DIR: installed,
       FIGXIT_EXTRAS_MANIFEST: join(work, "extras.json"),
       FIGXIT_EXTRAS_URL: `http://localhost:${server.port}/`,
