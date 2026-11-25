@@ -165,6 +165,8 @@ To hide the menu bar icon, turn off **Show in menu bar** in Settings. Run `figxi
 
 When the list is closed, your keys work as before.
 
+When nothing matches what you typed, the list shows near misses, like `status` for `git stauts`. Enter still runs the line as you typed it. Tab inserts the row.
+
 After Esc, the shell waits to tell it apart from arrow keys: 400 ms in zsh, 500 ms in bash. Figxit sets this wait to 50 ms, unless you set your own `KEYTIMEOUT` (zsh) or `keyseq-timeout` (bash), or you have a key binding of two or more keys that starts with a letter, like `jk`.
 
 ## Works with
