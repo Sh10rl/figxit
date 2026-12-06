@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Socket } from "bun";
 import { parseAliases } from "../src/aliases";
+import { pinnedEnv } from "./env";
 
 const root = join(import.meta.dir, "../..");
 const work = mkdtempSync(join(tmpdir(), "figxit-shell-"));
@@ -27,7 +28,7 @@ const fish = Bun.which("fish");
 const bash = ["/opt/homebrew/bin/bash", "/usr/local/bin/bash", Bun.which("bash") ?? ""].find((path) => {
   if (!path) return false;
   try {
-    return Number(Bun.spawnSync([path, "-c", "echo ${BASH_VERSINFO[0]}"]).stdout.toString()) >= 5;
+    return Number(Bun.spawnSync([path, "-c", "echo ${BASH_VERSINFO[0]}"], { env: pinnedEnv(work) }).stdout.toString()) >= 5;
   } catch {
     return false;
   }
@@ -218,11 +219,13 @@ describe("zsh reply reader", () => {
 describe("zsh cursor query", () => {
   const dir = join(work, "query");
   const fifo = join(dir, "engine");
+  const other = join(dir, "other");
   const rc = join(dir, "rc.zsh");
   const figxit = readFileSync(join(root, "shell/zsh/figxit.zsh"), "utf8");
   mkdirSync(dir);
   for (const name of ["a1", "a2", "a3"]) writeFileSync(join(dir, name), "");
   Bun.spawnSync(["mkfifo", fifo]);
+  Bun.spawnSync(["mkfifo", other]);
   writeFileSync(
     rc,
     [
@@ -269,6 +272,13 @@ describe("zsh cursor query", () => {
       "zle -N zle-line-pre-redraw _figxit_redraw",
       `exec {fd}<>${fifo}`,
       "zle -F -w $fd _figxit_recv",
+      `exec {other}<>${other}`,
+      '_fx_other() { local line; IFS= read -r -t 0 -u $1 line; print -r -- "OTHER [$line]" >> $FX_OUT }',
+      "_fx_busy() { sleep 0.5 }",
+      "zle -N _fx_other",
+      "zle -N _fx_busy",
+      "zle -F -w $other _fx_other",
+      "bindkey '^[[23~' _fx_busy",
       "print -r -- READY >> $FX_OUT",
       "",
     ].join("\n"),
@@ -316,6 +326,7 @@ describe("zsh cursor query", () => {
         await until(`echo of ${text}`, () => screen.slice(from).includes(text));
       },
       engine: (...lines: string[]) => appendFileSync(fifo, lines.map((line) => `${line}\n`).join("")),
+      other: (line: string) => appendFileSync(other, `${line}\n`),
       async query(seq: number, answer?: (string | number)[]) {
         const asked = queries();
         z.engine(`Q\x1f${seq}`);
@@ -479,6 +490,28 @@ describe("zsh cursor query", () => {
           queries: 2,
           sent: ["SENT C|6|5|12|120|35|20|8|600|960", "SENT C|8|5|12|120|35|20|8|600|960"],
         });
+      } finally {
+        await z.close();
+      }
+    },
+    30000,
+  );
+
+  test(
+    "another plugin's fd handler runs once when its data comes with a query",
+    async () => {
+      const z = await start();
+      try {
+        await z.query(6);
+        z.type(`${ESC}[23~`);
+        await Bun.sleep(150);
+        z.other("suggestion");
+        z.engine("Q\x1f7");
+        await z.until("query", () => z.queries() > 1);
+        z.type(reply(""));
+        await z.until("answer", () => z.sent().length > 1);
+        await z.line();
+        expect(z.lines().filter((line) => line.startsWith("OTHER "))).toEqual(["OTHER [suggestion]"]);
       } finally {
         await z.close();
       }
@@ -1103,7 +1136,7 @@ describe.skipIf(!bash)("bash reply reader", () => {
   );
 
   function read(reply: string) {
-    return result(Bun.spawnSync([bash!, script], { stdin: Buffer.from(reply, "latin1"), stderr: "ignore" }).stdout.toString());
+    return result(Bun.spawnSync([bash!, script], { env: pinnedEnv(work), stdin: Buffer.from(reply, "latin1"), stderr: "ignore" }).stdout.toString());
   }
 
   test("reads past the R in the ReportCellSize reply", () => {
@@ -1132,7 +1165,7 @@ const ALIASES = new Map([
 function aliasRun(command: string[], script: (sock: string) => string[], folder = true) {
   const dir = mkdtempSync(join(work, "aliases-"));
   if (folder) mkdirSync(join(dir, "aliases"));
-  const run = Bun.spawnSync([...command, script(join(dir, "e.sock")).join("\n")]);
+  const run = Bun.spawnSync([...command, script(join(dir, "e.sock")).join("\n")], { env: pinnedEnv(dir) });
   const files = folder ? readdirSync(join(dir, "aliases")) : [];
   return {
     sent: run.stdout.toString().split("\n").filter(Boolean),
@@ -1208,5 +1241,25 @@ describe.skipIf(!fish)("fish abbreviation list", () => {
         ["d", "docker"],
       ]),
     );
+  });
+});
+
+describe.skipIf(!fish)("fish key bindings", () => {
+  test("a preset key that fish can't read back doesn't replace the binding for typed letters", () => {
+    const script = [
+      "function bind",
+      "  switch \"$argv\"",
+      "    case --preset",
+      "      printf '%s\\n' \"bind --preset '' self-insert\" 'bind --preset \"$nothing\" fish_clipboard_paste' 'bind --preset ctrl-v fish_clipboard_paste'",
+      "    case --user",
+      "    case '*'",
+      "      echo BIND (string join ' ' -- (string escape -- $argv))",
+      "  end",
+      "end",
+      readFileSync(join(root, "shell/fish/bind.fish"), "utf8"),
+      "_figxit_bind",
+    ].join("\n");
+    const out = Bun.spawnSync([fish!, "--no-config", "-c", script]).stdout.toString().trim().split("\n");
+    expect(out).toEqual(["BIND '' self-insert _figxit_hook", "BIND ctrl-v fish_clipboard_paste _figxit_hook"]);
   });
 });

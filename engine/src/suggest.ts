@@ -1,6 +1,6 @@
 import { expandCommandWords, type Aliases } from "./aliases";
 import { ICONS, type Icon } from "./brands";
-import { escapePath, fileCandidates, lookup, queryHead, type GenContext, type Lookup } from "./generators";
+import { escapePath, fileCandidates, lookup, pathExists, queryHead, type GenContext, type Lookup } from "./generators";
 import type { History } from "./history";
 import { projectCandidates, repoRoot, type Candidate } from "./sources";
 import { commandIcon, emit, list, loadSpec, locate, toCandidate, type Emitted, type Spec } from "./specs";
@@ -26,6 +26,7 @@ const SHELL = /['"`$\\*?<>!{}\[\];&|()\n]/;
 const BARE = /[\s#]/;
 // `.`, `..`, `../../` and the like: every shell user knows them, so they are never a row.
 const DOTS = /^(\.\.?\/)*\.\.?\/?$/;
+const OPTION_VALUE = /^(--?[^\s=]+)=/;
 const SECRET =
   /(key|token|secret|passwd|password|pass|pwd|pw|auth|bearer|credential)s?(?![a-z])[\w.-]*[=:]|:\/\/[^\/@\s]+:[^@\s]+@|^(gh[pousr]_|github_pat_|sk-|xox[abprs]-|AKIA|eyJ)|^[A-Za-z0-9+_=-]{32,}$/i;
 const SECRET_FLAG = /^(-[pua]|--?(password|passwd|pass|token|secret|key|apikey|api-key|auth|bearer|user))$/i;
@@ -34,12 +35,28 @@ export function secretLike(token: string, previous?: string): boolean {
   return SECRET.test(token) || (previous !== undefined && SECRET_FLAG.test(previous));
 }
 const EMPTY: Result = { now: null, more: null };
+const FOLDS: Record<string, string> = {
+  "\u00b5": "μ", "ß": "ss", "ŉ": "ʼn", "ſ": "s", "\u0345": "ι", "ς": "σ", "ϐ": "β", "ϑ": "θ", "ϕ": "φ", "ϖ": "π", "ϰ": "κ", "ϱ": "ρ", "ϵ": "ε",
+  "և": "եւ", "ᲀ": "в", "ᲁ": "д", "ᲂ": "о", "ᲃ": "с", "ᲄ": "т", "ᲅ": "т", "ᲆ": "ъ", "ᲇ": "ѣ", "ᲈ": "ꙋ", "ẚ": "aʾ",
+  "ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl", "ﬅ": "st", "ﬆ": "st", "ﬓ": "մն", "ﬔ": "մե", "ﬕ": "մի", "ﬖ": "վն", "ﬗ": "մխ",
+};
+const UNFOLDED = new RegExp(`[${Object.keys(FOLDS).join("")}]`, "g");
+const DECOMPOSE = /[\u1e9b\u1f80-\u1fff]/;
+const ASCII = /^[\x00-\x7f]*$/;
+
+function fold(name: string): string {
+  if (ASCII.test(name)) return name.toLowerCase();
+  const lower = name.normalize("NFC").toLowerCase();
+  return (DECOMPOSE.test(lower) ? lower.normalize("NFD") : lower).replace(UNFOLDED, (c) => FOLDS[c]!).normalize("NFC");
+}
 
 export function matchScore(label: string, prefix: string): number {
   if (prefix === "") return 1;
-  const a = label.toLowerCase();
-  const b = prefix.toLowerCase();
-  if (a.startsWith(b)) return label.startsWith(prefix) ? 1 : 0.9;
+  const name = label.normalize("NFC");
+  const typed = prefix.normalize("NFC");
+  const a = fold(name);
+  const b = fold(typed);
+  if (a.startsWith(b)) return name.startsWith(typed) ? 1 : 0.9;
   const coverage = b.length / a.length;
   if (a.includes(b)) return 0.4 + 0.1 * coverage;
   let index = 0;
@@ -188,10 +205,16 @@ async function complete(
   const command = effectiveWords[0];
   const spec = expandedSpec ?? typedSpec;
   const project = projectCandidates(effectiveWords, prefix, cwd, spec !== null);
-  const position = spec ? await locate(spec, effectiveWords, cwd) : null;
+  // `--opt=value`: complete the value as the option's argument, then put `--opt=` back in front.
+  const equals = spec ? OPTION_VALUE.exec(prefix) : null;
+  const optionHead = equals?.[0] ?? "";
+  const valuePrefix = prefix.slice(optionHead.length);
+  const valueWords = equals ? [...effectiveWords, equals[1]!] : effectiveWords;
+  let position = spec ? await locate(spec, valueWords, cwd) : null;
+  if (equals) position = position?.optionArg ? { ...position, optionArg: { ...position.optionArg, isOptional: false } } : null;
   const generated = list<Spec>(position?.arg?.generators).some((generator) => !generator.template);
   if (position?.repeated && prefix === "" && !generated) return EMPTY;
-  const emitted: Emitted | null = position ? emit(position, prefix) : null;
+  const emitted: Emitted | null = position ? emit(position, valuePrefix) : null;
   const stats = history.nextTokens(words, cwd, repoRoot(cwd), now);
   const known = depth === 0 && prefix !== "" && !prefix.includes("/") && !keyword(prefix) && (await loadSpec(prefix)) !== null;
   const covered = project.authoritative || spec !== null;
@@ -201,13 +224,13 @@ async function complete(
   const slots: { found: Lookup; head: string; filtered: boolean }[] = [];
   if (emitted && !project.authoritative) {
     if (emitted.templates.size > 0) {
-      files.push(...fileCandidates(prefix, cwd, !emitted.templates.has("filepaths")));
+      files.push(...fileCandidates(valuePrefix, cwd, !emitted.templates.has("filepaths"), matchScore));
     }
     if (project.candidates.length === 0) {
-      const plain = ![...effectiveWords, prefix].some((word) => SHELL.test(word) || BARE.test(word));
-      const ctx: GenContext = { tokens: [...effectiveWords, prefix], cwd, prefix, plain };
+      const plain = ![...valueWords, valuePrefix].some((word) => SHELL.test(word) || BARE.test(word));
+      const ctx: GenContext = { tokens: [...valueWords, valuePrefix], cwd, prefix: valuePrefix, plain };
       for (const generator of emitted.generators) {
-        slots.push({ found: lookup(generator, ctx, now), head: queryHead(generator, prefix), filtered: generator.filtered === true });
+        slots.push({ found: lookup(generator, ctx, now), head: queryHead(generator, valuePrefix), filtered: generator.filtered === true });
       }
     }
   }
@@ -218,15 +241,16 @@ async function complete(
       if (candidate && !DOTS.test(candidate.label) && !merged.has(candidate.label)) merged.set(candidate.label, { ...candidate });
     };
     const pick = (candidate: Candidate) => add({ ...candidate, pick: true });
+    const pickValue = (candidate: Candidate) => pick(withHead(candidate, optionHead));
     project.candidates.forEach(pick);
-    emitted?.statics.forEach(pick);
+    emitted?.statics.forEach(pickValue);
     for (const { item, head, filtered } of dynamic) {
       const candidate = toCandidate(item as never, brand, "suggestion");
       if (!candidate) continue;
       if (filtered) candidate.matched = true;
       if (candidate.icon === ICONS.folder.icon || candidate.icon === ICONS.file.icon) {
         const dotted = candidate.label.startsWith(".") && !candidate.label.startsWith("../");
-        const typed = prefix.slice(head.length);
+        const typed = valuePrefix.slice(head.length);
         if (dotted && (!typed.startsWith(".") || typed.length < 2)) continue;
         candidate.score = Math.min(candidate.score, 0.65);
         const text = candidate.insert ?? `${candidate.label} `;
@@ -244,9 +268,9 @@ async function complete(
         candidate.label = head + candidate.label;
         candidate.aliases = candidate.aliases?.map((name) => head + name);
       }
-      pick(candidate);
+      pickValue(candidate);
     }
-    files.forEach(pick);
+    files.forEach(pickValue);
 
     const claimed = new Set<string>();
     for (const candidate of merged.values()) {
@@ -277,9 +301,11 @@ async function complete(
     }
 
     let exact: Candidate | undefined;
+    const word = prefix.normalize("NFC");
+    const folded = fold(prefix);
     if (prefix !== "") {
       for (const candidate of merged.values()) {
-        if (candidate.label === prefix || candidate.aliases?.includes(prefix)) {
+        if (candidate.label.normalize("NFC") === word || candidate.aliases?.includes(prefix)) {
           exact = candidate;
           break;
         }
@@ -303,7 +329,7 @@ async function complete(
     const matches = new Map<Candidate, number>();
     for (const candidate of merged.values()) {
       if (candidate === exact) continue;
-      if (depth === 0 && candidate.label !== prefix && candidate.label.toLowerCase() === prefix.toLowerCase()) continue;
+      if (depth === 0 && candidate.label !== prefix && fold(candidate.label) === folded) continue;
       if (candidate.insert === undefined && (candidate.label === prefix || UNSAFE.test(candidate.label))) continue;
       let match = candidate.matched ? 1 : matchScore(candidate.label, prefix);
       for (const name of candidate.aliases ?? []) match = Math.max(match, matchScore(name, prefix));
@@ -313,6 +339,9 @@ async function complete(
       matches.set(item, match);
       items.push(item);
     }
+    const own = [folded, `${folded}/`];
+    const sibling = (item: Candidate) => (item.icon === ICONS.folder.icon || item.icon === ICONS.file.icon) && !own.includes(fold(item.label));
+    if (!exact && valuePrefix !== "" && items.some(sibling) && pathExists(valuePrefix, cwd)) exact = { label: prefix, detail: "", score: 0 };
     if (prefix !== "" && (prefixed || exact)) items = items.filter((item) => matches.get(item)! >= 0.9);
     // Nothing matches as typed: list the nearest misses, like `stauts` for `status`. They are never
     // chosen on their own, so Enter still runs the line as typed; Tab or the arrow keys pick one.
@@ -349,5 +378,15 @@ async function complete(
           slots.map(async (slot) => tagged(await (slot.found.refresh ?? slot.found.value ?? []), slot)),
         ).then((lists) => assemble(lists.flat()))
       : null,
+  };
+}
+
+function withHead(candidate: Candidate, head: string): Candidate {
+  if (head === "") return candidate;
+  return {
+    ...candidate,
+    label: head + candidate.label,
+    aliases: candidate.aliases?.map((name) => head + name),
+    insert: head + (candidate.insert ?? `${candidate.label} `),
   };
 }

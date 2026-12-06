@@ -3,21 +3,22 @@ process.env.FIGXIT_USER_SPECS = "/nonexistent/figxit-user-specs";
 process.env.FIGXIT_CARAPACE_SPECS = "/nonexistent/figxit-carapace-specs";
 process.env.FIGXIT_USER_ALIASES = "/nonexistent/figxit-user-aliases";
 
-import { describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { herdrUi, parseOrigin, parseShell, parseTmux, placeHerdr, placeInPane } from "../src/geometry";
 import { ICONS } from "../src/brands";
 import { History } from "../src/history";
-import { atuinDb } from "../src/paths";
+import { atuinDb, fileProblem, ownGroup, privateGroup, trusted, trustedPath } from "../src/paths";
 import { makeTargets, parseMakefile, parseScripts } from "../src/sources";
 import { matchScore, secretLike, suggest as suggestAsync, typoScore } from "../src/suggest";
-import { expandAlias } from "../src/generators";
+import { expandAlias, fileCandidates } from "../src/generators";
 import { aliasesFor, expandCommandWords, parseAliasFile, parseAliases, type Aliases } from "../src/aliases";
 import { loadSpec, registerSpec } from "../src/specs";
 import { commandWords, scan } from "../src/tokenize";
 import { verbOf } from "../src/verbs";
+import { pinnedEnv } from "./env";
 
 const NOW = 1_800_000_000_000;
 const DAY = 86_400_000;
@@ -82,6 +83,134 @@ describe("ranking", () => {
     // coverage only reorders within a level: a long substring match still beats a tight fuzzy one
     expect(matchScore("redeploy-everything-now", "de")).toBeGreaterThan(matchScore("d-s-d", "dsd"));
     expect(matchScore("d-s-d", "dsd")).toBeGreaterThan(matchScore("dev-seed", "dsd"));
+  });
+
+  test("a name stored with decomposed accents matches the same letters typed composed", () => {
+    expect(matchScore("Re\u0301sume\u0301.md", "R\u00e9s")).toBe(1);
+    expect(matchScore("R\u00e9sum\u00e9.md", "Re\u0301s")).toBe(1);
+    expect(matchScore("U\u0308bersicht.md", "\u00fcber")).toBe(0.9);
+  });
+
+  test("a name matches letters typed in another case under Unicode case folding, as macOS volumes compare names", () => {
+    expect(matchScore("\u039b\u039f\u0393\u039f\u03a3.txt", "\u03bb\u03bf\u03b3\u03bf\u03c2")).toBe(0.9);
+    expect(matchScore("\u03bb\u03cc\u03b3\u03bf\u03c2.txt", "\u039b\u038c\u0393\u039f\u03a3.")).toBe(0.9);
+    expect(matchScore("\u03d0\u03d1\u03d5\u03d6\u03f0\u03f1\u03f5.txt", "\u03b2\u03b8\u03c6\u03c0\u03ba\u03c1\u03b5")).toBe(0.9);
+    expect(matchScore("\u017ftatus-\u00b5s.log", "status-\u03bcs")).toBe(0.9);
+    expect(matchScore("Stra\u00dfe.md", "strasse")).toBe(0.9);
+    expect(matchScore("\ufb01nal.txt", "final")).toBe(0.9);
+    expect(matchScore("\u1fb3.txt", "\u03b1\u03b9")).toBe(0.9);
+    expect(matchScore("Stra\u00dfe.md", "Stra\u00df")).toBe(1);
+  });
+
+  test("a history command typed in another case under Unicode case folding is not listed next to the typed word", async () => {
+    const history = historyOf([["Stra\u00dfe", "/"], ["Stra\u00dfe", "/"], ["strassen-tool", "/"], ["strassen-tool", "/"]]);
+    expect(((await suggest("strasse", 7, "/", history, NOW))?.items ?? []).map((i) => i.label)).toEqual(["strassen-tool"]);
+  });
+});
+
+describe("files in a folder", () => {
+  registerSpec("view", { name: "view", args: { name: "file", template: "filepaths" } });
+  const work = mkdtempSync(join(tmpdir(), "figxit-files-"));
+  afterAll(() => rmSync(work, { recursive: true, force: true }));
+
+  const folder = (names: string[], folders: string[] = []) => {
+    const dir = mkdtempSync(join(work, "f"));
+    for (const name of names) writeFileSync(join(dir, name), "");
+    for (const name of folders) mkdirSync(join(dir, name));
+    return dir;
+  };
+  const rows = async (buffer: string, cwd: string) =>
+    ((await suggest(buffer, buffer.length, cwd, historyOf([]), NOW))?.items ?? []).map((i) => (i.run ? `run ${i.label}` : i.label));
+  const caseless = existsSync(join(folder(["README.md"]), "readme.md"));
+
+  test("a folder with more than 300 matching entries lists every name that starts with the typed letters", async () => {
+    const targets = Array.from({ length: 30 }, (_, i) => `zeta-${String(i).padStart(2, "0")}.txt`);
+    const scattered = Array.from({ length: 1000 }, (_, i) => `${String(i).padStart(4, "0")}-z-e-t.txt`);
+    const cwd = folder([...scattered.slice(0, 500), ...targets, ...scattered.slice(500), "zebra.txt"]);
+    expect((await rows("view zet", cwd)).sort()).toEqual(targets);
+    expect(await rows("view zeb", cwd)).toEqual(["zebra.txt"]);
+  });
+
+  test("on a slow machine, matching stops at the time limit, but not before 5,000 entries", () => {
+    const cwd = folder(Array.from({ length: 5050 }, (_, i) => `n${i}`));
+    const order = readdirSync(cwd);
+    const listed = (name: string) => fileCandidates(name, cwd, false, matchScore).some((c) => c.label === name);
+    let now = 0;
+    const clock = spyOn(Date, "now").mockImplementation(() => (now += 1000));
+    try {
+      expect([listed(order[0]!), listed(order[4999]!), listed(order[5000]!)]).toEqual([true, true, false]);
+    } finally {
+      clock.mockRestore();
+    }
+    expect(listed(order[5000]!)).toBe(true);
+  }, 30000);
+
+  test("with a folder typed before the name, the cap keeps names that hold the typed letters before scattered matches", () => {
+    const cwd = folder([]);
+    mkdirSync(join(cwd, "sub"));
+    const inside = Array.from({ length: 20 }, (_, i) => `archive-of-zeta-${String(i).padStart(2, "0")}.txt`);
+    for (const name of [...inside, ...Array.from({ length: 1000 }, (_, i) => `z-e-t-${i}`)]) writeFileSync(join(cwd, "sub", name), "");
+    const labels = fileCandidates("sub/zet", cwd, false, matchScore).map((c) => c.label);
+    expect(inside.map((name) => `sub/${name}`).filter((label) => !labels.includes(label))).toEqual([]);
+  });
+
+  test("a fully typed name in a folder with more than 300 entries has Run first, above longer names", async () => {
+    const logs = Array.from({ length: 100 }, (_, i) => [`svc${i}.log`, `svc${i}.log.1`]).flat();
+    const cwd = folder([...logs, ...Array.from({ length: 800 }, (_, i) => `a${i}`)]);
+    const wrong: string[] = [];
+    for (let i = 0; i < 100; i++) {
+      const first = (await rows(`view svc${i}.log`, cwd))[0];
+      if (first !== `run svc${i}.log`) wrong.push(`svc${i}.log: ${first}`);
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  test("an existing folder typed without the slash has Run first when a longer name starts the same", async () => {
+    const cwd = folder([], ["docs", "docs-old"]);
+    expect(await rows("view docs", cwd)).toEqual(["run docs", "docs-old/", "docs/"]);
+  });
+
+  test.skipIf(!caseless)("a name typed in another case than on disk has Run first when a longer name starts the same", async () => {
+    const cwd = folder(["README.md", "readme.md.orig"], ["Documents", "documents-old"]);
+    expect((await rows("view readme.md", cwd))[0]).toBe("run readme.md");
+    expect((await rows("view documents", cwd))[0]).toBe("run documents");
+  });
+
+  test("a name typed in another case than on disk, with no other name like it: its row is picked and inserts the name on disk", async () => {
+    const cwd = folder(["README.md", "Übersicht.md"], ["Desktop"]);
+    const items = async (buffer: string) =>
+      ((await suggest(buffer, buffer.length, cwd, historyOf([]), NOW))?.items ?? []).map((i) => [i.label, i.insert, i.run === true, i.pick === true]);
+    expect(await items("view desktop")).toEqual([["Desktop/", "Desktop/", false, true]]);
+    expect(await items("view readme.md")).toEqual([["README.md", "README.md ", false, true]]);
+    expect(await items("view übersicht.md")).toEqual([["Übersicht.md", "Übersicht.md ", false, true]]);
+  });
+
+  const folding = existsSync(join(folder(["ΛΟΓΟΣ.txt"]), "λογος.txt"));
+
+  test.skipIf(!folding)("a name typed with Unicode case folding: its row is picked, and Run comes first when a longer name starts the same", async () => {
+    const alone = folder(["ΛΟΓΟΣ.txt", "Straße.md", "ﬁnal.txt"]);
+    const items = async (buffer: string) =>
+      ((await suggest(buffer, buffer.length, alone, historyOf([]), NOW))?.items ?? []).map((i) => [i.label, i.insert, i.run === true, i.pick === true]);
+    expect(await items("view λογος.txt")).toEqual([["ΛΟΓΟΣ.txt", "ΛΟΓΟΣ.txt ", false, true]]);
+    expect(await items("view strasse.md")).toEqual([["Straße.md", "Straße.md ", false, true]]);
+    expect(await items("view final.txt")).toEqual([["ﬁnal.txt", "ﬁnal.txt ", false, true]]);
+    const siblings = folder(["ΛΟΓΟΣ.txt", "ΛΟΓΟΣ.txt.bak", "Straße.md", "Strasse.md.orig"]);
+    expect(await rows("view λογος.txt", siblings)).toEqual(["run λογος.txt", "ΛΟΓΟΣ.txt", "ΛΟΓΟΣ.txt.bak"]);
+    const [first, ...rest] = await rows("view strasse.md", siblings);
+    expect([first, rest.sort()]).toEqual(["run strasse.md", ["Strasse.md.orig", "Straße.md"]]);
+  });
+
+  test("a name stored with decomposed accents is listed for letters typed composed", async () => {
+    const cwd = folder(["Re\u0301sume\u0301.md", "R\u00e9ponse.md"]);
+    const result = (await suggest("view R\u00e9s", 8, cwd, historyOf([]), NOW))!;
+    expect(result.items.map((i) => i.label)).toEqual(["Re\u0301sume\u0301.md"]);
+    expect(result.items[0]!.insert).toBe("Re\u0301sume\u0301.md ");
+    expect((await rows("view R\u00e9", cwd)).map((label) => label.normalize("NFC")).sort()).toEqual(["R\u00e9ponse.md", "R\u00e9sum\u00e9.md"]);
+  });
+
+  test("a name typed composed has Run first when it is stored decomposed", async () => {
+    const cwd = folder(["U\u0308bersicht.md", "\u00dcbersicht neu.md"]);
+    expect(await rows("view \u00dcbersicht.md", cwd)).toEqual(["run \u00dcbersicht.md"]);
   });
 });
 
@@ -418,7 +547,7 @@ describe("aliases", () => {
 
   test("the alias directive runs its command in the current directory", async () => {
     const repo = mkdtempSync(join(tmpdir(), "figxit-git-"));
-    const git = (...args: string[]) => Bun.spawnSync(["git", ...args], { cwd: repo, stdout: "ignore", stderr: "ignore" });
+    const git = (...args: string[]) => Bun.spawnSync(["git", ...args], { cwd: repo, env: pinnedEnv(repo), stdout: "ignore", stderr: "ignore" });
     git("init", "-q");
     git("config", "alias.figxit-test-sw", "checkout");
     registerSpec("gitish", {
@@ -616,6 +745,24 @@ describe("shell command aliases", () => {
       writeFileSync(file, "k=kubectl -n dev\n");
       expect(aliasesFor(shell).get("k")).toBe("kubectl -n dev");
       chmodSync(file, 0o666);
+      expect(aliasesFor(shell).get("k")).toBe("kubectl");
+    } finally {
+      process.env.FIGXIT_USER_ALIASES = saved;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("the user alias file is ignored when a folder above it is writable by others", () => {
+    const dir = mkdtempSync(join(tmpdir(), "figxit-aliases-"));
+    mkdirSync(join(dir, "figxit"), { mode: 0o755 });
+    const file = join(dir, "figxit/aliases");
+    writeFileSync(file, "k=kubecolor\n", { mode: 0o644 });
+    const saved = process.env.FIGXIT_USER_ALIASES;
+    process.env.FIGXIT_USER_ALIASES = file;
+    try {
+      const shell = new Map([["k", "kubectl"]]);
+      expect(aliasesFor(shell).get("k")).toBe("kubecolor");
+      chmodSync(dir, 0o777);
       expect(aliasesFor(shell).get("k")).toBe("kubectl");
     } finally {
       process.env.FIGXIT_USER_ALIASES = saved;
@@ -1293,15 +1440,264 @@ describe("user specs in ~/.config/figxit/specs", () => {
     });
   });
 
-  test("a broken or group-writable file falls back to the bundled spec", async () => {
+  test("a broken or world-writable file falls back to the bundled spec", async () => {
     await withUserSpecs(async (dir) => {
       registerSpec("tool-e", { name: "tool-e", subcommands: [{ name: "bundled" }] });
       registerSpec("tool-f", { name: "tool-f", subcommands: [{ name: "bundled" }] });
       writeFileSync(join(dir, "tool-e.js"), "export default {{ not javascript");
       writeFileSync(join(dir, "tool-f.js"), spec('{ name: "tool-f", subcommands: [{ name: "planted" }] }'));
-      chmodSync(join(dir, "tool-f.js"), 0o664);
+      chmodSync(join(dir, "tool-f.js"), 0o666);
       expect(await subcommands("tool-e")).toEqual(["bundled"]);
       expect(await subcommands("tool-f")).toEqual(["bundled"]);
     });
+  });
+
+  test("a spec in a folder others can write falls back to the bundled spec", async () => {
+    await withUserSpecs(async (dir) => {
+      mkdirSync(join(dir, "tool-h"), { mode: 0o755 });
+      registerSpec("tool-h/plugin", { name: "plugin", subcommands: [{ name: "bundled" }] });
+      writeFileSync(join(dir, "tool-h/plugin.js"), spec('{ name: "plugin", subcommands: [{ name: "planted" }] }'), { mode: 0o644 });
+      expect(await subcommands("tool-h/plugin")).toEqual(["planted"]);
+      chmodSync(join(dir, "tool-h"), 0o777);
+      expect(await subcommands("tool-h/plugin")).toEqual(["bundled"]);
+    });
+  });
+
+  test("a skipped spec's reason names what others can write", () => {
+    const home = mkdtempSync(join(tmpdir(), "figxit-why-"));
+    const folder = join(home, ".config/figxit/specs/tool");
+    mkdirSync(folder, { recursive: true, mode: 0o755 });
+    const file = join(folder, "plugin.js");
+    writeFileSync(file, "", { mode: 0o644 });
+    try {
+      expect(fileProblem(file, home)).toBeNull();
+      chmodSync(folder, 0o777);
+      expect(fileProblem(file, home)).toBe(`${realpathSync(folder)} is writable by everyone`);
+      chmodSync(folder, 0o755);
+      chmodSync(file, 0o666);
+      expect(fileProblem(file, home)).toBe(`${realpathSync(file)} is writable by everyone`);
+      chmodSync(file, 0o664);
+      if (!ownGroup(statSync(file).gid)) expect(fileProblem(file, home)).toMatch(/ is writable by group \S+$/);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("every folder between a spec and $HOME is checked", () => {
+    const home = mkdtempSync(join(tmpdir(), "figxit-home-"));
+    const folders = [".config", ".config/figxit", ".config/figxit/specs", ".config/figxit/specs/tool"];
+    for (const folder of folders) mkdirSync(join(home, folder), { mode: 0o755 });
+    const file = join(home, ".config/figxit/specs/tool/plugin.js");
+    writeFileSync(file, "");
+    expect(trustedPath(file, home)).toBe(realpathSync(file));
+    for (const folder of folders) {
+      chmodSync(join(home, folder), 0o777);
+      expect(trustedPath(file, home)).toBeNull();
+      chmodSync(join(home, folder), 0o755);
+    }
+  });
+
+  test("outside $HOME, the folders above the spec are checked up to the ones that lead to $HOME", () => {
+    const base = mkdtempSync(join(tmpdir(), "figxit-outside-"));
+    const home = join(base, "home");
+    const specs = join(base, "config/figxit/specs");
+    mkdirSync(home);
+    mkdirSync(specs, { recursive: true, mode: 0o755 });
+    const file = join(specs, "tool.js");
+    writeFileSync(file, "");
+    expect(trustedPath(file, home)).toBe(realpathSync(file));
+    chmodSync(join(base, "config"), 0o777);
+    expect(trustedPath(file, home)).toBeNull();
+  });
+
+  test("the folders a symlinked spec really lives in are checked too", () => {
+    const base = mkdtempSync(join(tmpdir(), "figxit-links-"));
+    const home = join(base, "home");
+    const shared = join(base, "shared");
+    mkdirSync(join(home, ".config"), { recursive: true, mode: 0o755 });
+    mkdirSync(join(shared, "figxit/specs"), { recursive: true, mode: 0o755 });
+    symlinkSync(join(shared, "figxit"), join(home, ".config/figxit"));
+    const file = join(home, ".config/figxit/specs/tool.js");
+    writeFileSync(file, "");
+    expect(trustedPath(file, home)).toBe(realpathSync(file));
+    chmodSync(shared, 0o777);
+    expect(trustedPath(file, home)).toBeNull();
+    chmodSync(shared, 0o755);
+    const open = join(base, "open");
+    mkdirSync(open);
+    chmodSync(open, 0o777);
+    writeFileSync(join(open, "linked.js"), "");
+    symlinkSync(join(open, "linked.js"), join(home, ".config/figxit/specs/linked.js"));
+    expect(trustedPath(join(home, ".config/figxit/specs/linked.js"), home)).toBeNull();
+  });
+
+  test("every link on the way to a spec is followed, and the folder each link sits in is checked", () => {
+    const home = mkdtempSync(join(tmpdir(), "figxit-hops-"));
+    for (const folder of [".config/r", "x", "p/q/specs", "p/r"]) mkdirSync(join(home, folder), { recursive: true, mode: 0o755 });
+    symlinkSync(join(home, "p/q"), join(home, "x/y"));
+    symlinkSync(join(home, "x/y"), join(home, ".config/figxit"));
+    const file = join(home, ".config/figxit/specs/tool.js");
+    writeFileSync(file, "");
+    expect(trustedPath(file, home)).toBe(realpathSync(file));
+    chmodSync(join(home, "x"), 0o777);
+    expect(trustedPath(file, home)).toBeNull();
+    chmodSync(join(home, "x"), 0o755);
+    for (const folder of [".config/r", "p/r"]) writeFileSync(join(home, folder, "up.js"), "");
+    symlinkSync("../../r/up.js", join(home, "p/q/specs/up.js"));
+    expect(trustedPath(join(home, ".config/figxit/specs/up.js"), home)).toBe(realpathSync(join(home, ".config/figxit/specs/up.js")));
+    chmodSync(join(home, "p/r"), 0o777);
+    expect(trustedPath(join(home, ".config/figxit/specs/up.js"), home)).toBeNull();
+    symlinkSync("loop-b.js", join(home, "p/q/specs/loop-a.js"));
+    symlinkSync("loop-a.js", join(home, "p/q/specs/loop-b.js"));
+    expect(trustedPath(join(home, ".config/figxit/specs/loop-a.js"), home)).toBeNull();
+  });
+
+  test("a .. in a link target climbs from where the link before it leads, as the OS does", () => {
+    const home = mkdtempSync(join(tmpdir(), "figxit-dots-"));
+    const specs = join(home, ".config/figxit/specs");
+    mkdirSync(specs, { recursive: true, mode: 0o755 });
+    mkdirSync(join(home, "open/deep"), { recursive: true, mode: 0o755 });
+    writeFileSync(join(specs, "tool-real.js"), "");
+    writeFileSync(join(home, "open/tool-real.js"), "");
+    symlinkSync(join(home, "open/deep"), join(specs, "deep"));
+    symlinkSync("deep/../tool-real.js", join(specs, "tool.js"));
+    expect(trustedPath(join(specs, "tool.js"), home)).toBe(realpathSync(join(home, "open/tool-real.js")));
+    chmodSync(join(home, "open"), 0o777);
+    expect(trustedPath(join(specs, "tool.js"), home)).toBeNull();
+  });
+
+  test("a link the OS can't follow is not followed either", () => {
+    const specs = mkdtempSync(join(tmpdir(), "figxit-notdir-"));
+    writeFileSync(join(specs, "plain.js"), "");
+    symlinkSync("plain.js", join(specs, "linked.js"));
+    symlinkSync("plain.js/", join(specs, "slash.js"));
+    symlinkSync("plain.js/../plain.js", join(specs, "dots.js"));
+    expect(trustedPath(join(specs, "linked.js"), specs)).toBe(realpathSync(join(specs, "plain.js")));
+    expect(trustedPath(join(specs, "slash.js"), specs)).toBeNull();
+    expect(trustedPath(join(specs, "dots.js"), specs)).toBeNull();
+  });
+
+  test.skipIf(!ownGroup(userInfo().gid))("a group-writable file in the user's own group loads", async () => {
+    await withUserSpecs(async (dir) => {
+      registerSpec("tool-g", { name: "tool-g", subcommands: [{ name: "bundled" }] });
+      const file = join(dir, "tool-g.js");
+      writeFileSync(file, spec('{ name: "tool-g", subcommands: [{ name: "planted" }] }'));
+      chmodSync(file, 0o664);
+      expect(await subcommands("tool-g")).toEqual(["planted"]);
+    });
+  });
+
+  const setfacl = Bun.which("setfacl");
+  test.skipIf(!setfacl || !ownGroup(userInfo().gid))("a file in the user's own group that an ACL lets someone else write is not trusted", () => {
+    const dir = mkdtempSync(join(tmpdir(), "figxit-acl-"));
+    const other = `u:${userInfo().uid + 1}:rw`;
+    const file = join(dir, "spec.js");
+    writeFileSync(file, "");
+    chmodSync(file, 0o664);
+    expect(trusted(statSync(file), file)).toBe(true);
+    expect(Bun.spawnSync([setfacl!, "-m", other, file]).exitCode).toBe(0);
+    expect(trusted(statSync(file), file)).toBe(false);
+    const folder = join(dir, "inherits");
+    mkdirSync(folder, { mode: 0o755 });
+    expect(Bun.spawnSync([setfacl!, "-d", "-m", other, folder]).exitCode).toBe(0);
+    const inherited = join(folder, "spec.js");
+    writeFileSync(inherited, "");
+    expect(trusted(statSync(inherited), inherited)).toBe(false);
+  });
+
+  test.skipIf(!ownGroup(userInfo().gid))("a file in the user's own group whose ACL can't be read is not trusted", () => {
+    const file = join(mkdtempSync(join(tmpdir(), "figxit-gone-")), "spec.js");
+    writeFileSync(file, "");
+    chmodSync(file, 0o664);
+    const stat = statSync(file);
+    expect(trusted(stat, file)).toBe(true);
+    rmSync(file);
+    expect(trusted(stat, file)).toBe(false);
+  });
+
+  test("a group-writable file is trusted only when the group is the user's own", () => {
+    const me = { username: "me", gid: 1000 };
+    const passwd = "root:x:0:0::/root:/bin/bash\nme:x:1000:1000::/home/me:/bin/bash\n";
+    expect(privateGroup(1000, me, "root:x:0:\nme:x:1000:\n", passwd)).toBe(true);
+    expect(privateGroup(1000, me, "me:x:1000:me\n", passwd)).toBe(true);
+    expect(privateGroup(1000, me, "me:x:1000:guest\n", passwd)).toBe(false);
+    expect(privateGroup(1000, me, "me:x:1000:\n", `${passwd}guest:x:1001:1000::/home/guest:/bin/sh\n`)).toBe(false);
+    expect(privateGroup(1000, me, "me:x:1000:\nshared:x:1000:alice\n", passwd)).toBe(false);
+    expect(privateGroup(1000, me, "me:x:1000:\nshared:x:01000:alice\n", passwd)).toBe(false);
+    expect(privateGroup(1000, me, "me:x:1000:\n", `${passwd}guest:x:1001:01000::/home/guest:/bin/sh\n`)).toBe(false);
+    expect(privateGroup(1000, me, "dev:x:1000:\n", passwd)).toBe(false);
+    expect(privateGroup(1000, me, "", passwd)).toBe(false);
+    expect(privateGroup(100, me, "users:x:100:\n", passwd)).toBe(false);
+    expect(privateGroup(20, { username: "me", gid: 20 }, "staff:*:20:root\n", "")).toBe(false);
+  });
+
+  test("the group is checked again when /etc/group or /etc/passwd changes", () => {
+    const dir = mkdtempSync(join(tmpdir(), "figxit-accounts-"));
+    const { username, uid, gid } = userInfo();
+    const group = join(dir, "group");
+    const passwd = join(dir, "passwd");
+    writeFileSync(group, `${username}:x:${gid}:\n`);
+    writeFileSync(passwd, `${username}:x:${uid}:${gid}::/home/${username}:/bin/sh\n`);
+    utimesSync(group, new Date(NOW), new Date(NOW));
+    expect(ownGroup(gid, group, passwd)).toBe(true);
+    writeFileSync(group, `${username}:x:${gid}:guest\n`);
+    utimesSync(group, new Date(NOW + DAY), new Date(NOW + DAY));
+    expect(ownGroup(gid, group, passwd)).toBe(false);
+    writeFileSync(group, `${username}:x:${gid}:\n`);
+    utimesSync(group, new Date(NOW), new Date(NOW));
+    expect(ownGroup(gid, group, passwd)).toBe(true);
+    writeFileSync(passwd, `${username}:x:${uid}:${gid}::/home/${username}:/bin/sh\nguest:x:${uid + 1}:${gid}::/:/bin/sh\n`);
+    expect(ownGroup(gid, group, passwd)).toBe(false);
+  });
+
+  test("a /etc/group replaced by one of the same size and mtime is read again", () => {
+    const dir = mkdtempSync(join(tmpdir(), "figxit-accounts-"));
+    const { username, uid, gid } = userInfo();
+    const group = join(dir, "group");
+    const passwd = join(dir, "passwd");
+    const next = join(dir, "group.next");
+    writeFileSync(group, `${username}:x:${gid}:${username}\n`);
+    writeFileSync(passwd, `${username}:x:${uid}:${gid}::/home/${username}:/bin/sh\n`);
+    utimesSync(group, new Date(NOW), new Date(NOW));
+    expect(ownGroup(gid, group, passwd)).toBe(true);
+    writeFileSync(next, `${username}:x:${gid}:${"g".repeat(username.length)}\n`);
+    utimesSync(next, new Date(NOW), new Date(NOW));
+    renameSync(next, group);
+    expect(ownGroup(gid, group, passwd)).toBe(false);
+  });
+});
+
+describe("option values after =", () => {
+  const labels = async (buffer: string) => (await suggest(buffer, buffer.length, "/a", historyOf([]), NOW))?.items.map((i) => i.label);
+
+  test("--opt= completes the option's values and keeps --opt= in front", async () => {
+    registerSpec("eqtool", {
+      name: "eqtool",
+      options: [
+        { name: ["-c", "--color"], args: { name: "when", suggestions: ["auto", "always", "never"] } },
+        { name: "--quiet" },
+      ],
+    });
+    expect(await labels("eqtool --color=")).toEqual(["--color=always", "--color=auto", "--color=never"]);
+    expect(await labels("eqtool --color=al")).toEqual(["--color=always"]);
+    expect(await labels("eqtool -c=n")).toEqual(["-c=never"]);
+    const item = (await suggest("eqtool --color=al", 17, "/a", historyOf([]), NOW))!;
+    expect(item.items[0]!.insert).toBe("--color=always ");
+    expect(item.remove).toBe("--color=al".length);
+    expect(await labels("eqtool --color ")).toEqual(["always", "auto", "never"]);
+    expect(await labels("eqtool --quiet=")).toBeUndefined();
+  });
+
+  test("bat --style= lists the style components, one comma-separated part at a time", async () => {
+    registerSpec("bat", { name: "bat", options: [{ name: "--style", description: "Display a list of supported themes" }] });
+    const styles = await labels("bat --style=");
+    expect(styles).toContain("--style=numbers");
+    expect(styles).toContain("--style=header-filesize");
+    expect(styles).toHaveLength(12);
+    expect(await labels("bat --style=gr")).toEqual(["--style=grid"]);
+    const listed = await labels("bat --style=numbers,");
+    expect(listed).toContain("--style=numbers,grid");
+    expect(listed).not.toContain("--style=numbers,numbers");
+    expect(await labels("bat --style ")).toContain("numbers");
   });
 });
