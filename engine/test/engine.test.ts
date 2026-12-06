@@ -988,7 +988,9 @@ describe("specs", () => {
     ]);
     expect(result.items.map((i) => i.run === true)).toEqual([true, false, false]);
     expect(result.remove).toBe(2);
-    expect(await labels("walk ../", "/seg")).toEqual(["../", "../../", "../c/", "../my dir/"]);
+    expect(await labels("walk ../", "/seg")).toEqual(["../c/", "../my dir/"]);
+    expect(await labels("walk ..", "/seg")).toEqual([]);
+    expect(await labels("walk .", "/seg")).toEqual([]);
     expect(await labels("walk b/c", "/seg")).toEqual(["b/c/", "b/c/c/", "b/c/my dir/"]);
     expect(await labels("walk b/.", "/seg")).toEqual([]);
     expect(await labels("walk b/.g", "/seg")).toEqual(["b/.git/"]);

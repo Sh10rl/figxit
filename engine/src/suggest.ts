@@ -24,6 +24,8 @@ const MAX_TOKEN = 48;
 const UNSAFE = /['"`$\\*?<>!{}\[\]]/;
 const SHELL = /['"`$\\*?<>!{}\[\];&|()\n]/;
 const BARE = /[\s#]/;
+// `.`, `..`, `../../` and the like: every shell user knows them, so they are never a row.
+const DOTS = /^(\.\.?\/)*\.\.?\/?$/;
 const SECRET =
   /(key|token|secret|passwd|password|pass|pwd|pw|auth|bearer|credential)s?(?![a-z])[\w.-]*[=:]|:\/\/[^\/@\s]+:[^@\s]+@|^(gh[pousr]_|github_pat_|sk-|xox[abprs]-|AKIA|eyJ)|^[A-Za-z0-9+_=-]{32,}$/i;
 const SECRET_FLAG = /^(-[pua]|--?(password|passwd|pass|token|secret|key|apikey|api-key|auth|bearer|user))$/i;
@@ -213,7 +215,7 @@ async function complete(
   const assemble = (dynamic: { item: unknown; head: string; filtered: boolean }[]): Suggestion | null => {
     const merged = new Map<string, Candidate>();
     const add = (candidate: Candidate | null) => {
-      if (candidate && !merged.has(candidate.label)) merged.set(candidate.label, { ...candidate });
+      if (candidate && !DOTS.test(candidate.label) && !merged.has(candidate.label)) merged.set(candidate.label, { ...candidate });
     };
     const pick = (candidate: Candidate) => add({ ...candidate, pick: true });
     project.candidates.forEach(pick);
@@ -328,10 +330,11 @@ async function complete(
         if (typo >= best * 0.9) items.push({ ...candidate, score: candidate.score * typo, pick: false, likely: false });
       }
     }
-    if (items.length === 0 && (!exact || held || here)) return null;
+    const dots = DOTS.test(prefix);
+    if (items.length === 0 && (!exact || held || here || dots)) return null;
 
     items.sort((a, b) => b.score - a.score || a.label.localeCompare(b.label));
-    if (exact && !held) items.unshift({ label: prefix, detail: "Run", score: 0, icon: "sf:return", tint: "3A3A3C", run: true });
+    if (exact && !held && !dots) items.unshift({ label: prefix, detail: "Run", score: 0, icon: "sf:return", tint: "3A3A3C", run: true });
     return { items: items.slice(0, MAX_ITEMS), remove: cursor - parsed.tokenStart, tokenStart: parsed.tokenStart };
   };
 
