@@ -310,7 +310,7 @@ enum Checks {
         } else {
             detail = "Optional. Adds subcommand and option completions. 20 MB download."
         }
-        return Check(icon: "sf:arrow.triangle.2.circlepath", tint: "8E44AD", title: "carapace completions",
+        return Check(icon: "brand:carapace", tint: "000000", title: "carapace completions",
                      detail: detail,
                      status: carapaceBusy ? "Downloading" : version != nil ? "Installed" : "Not installed",
                      level: version != nil ? .ok : .off,
@@ -369,6 +369,18 @@ enum Panel {
     static let rowWidth: CGFloat = cardWidth - 28
     static let rowHeight: CGFloat = 48
 
+    static func window(width: CGFloat = Panel.width, height: CGFloat, style: NSWindow.StyleMask = []) -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height),
+                              styleMask: style.union([.titled, .closable]), backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        // The menu-bar app has no File menu to provide the usual close shortcut.
+        if let close = window.standardWindowButton(.closeButton) {
+            close.keyEquivalent = "w"
+            close.keyEquivalentModifierMask = .command
+        }
+        return window
+    }
+
     static func state(_ text: String, _ level: Check.Level) -> NSTextField {
         let color: NSColor
         switch level {
@@ -386,7 +398,9 @@ enum Panel {
         return label
     }
 
-    static func row(icon: String, tint: String, title: String, tag: String?, detail: String, trailing: [NSView], info: String? = nil) -> NSView {
+    typealias Notice = (text: String, until: DispatchTime)
+
+    static func row(icon: String, tint: String, title: String, tag: String?, detail: String, trailing: [NSView], info: String? = nil, notice: Notice? = nil) -> NSView {
         let name = NSTextField(labelWithString: title)
         name.font = .systemFont(ofSize: 13, weight: .semibold)
         let heading = NSStackView(views: [name])
@@ -404,6 +418,14 @@ enum Panel {
         body.font = .systemFont(ofSize: 12)
         body.lineBreakMode = .byTruncatingMiddle
         body.toolTip = detail
+        if let notice, notice.until > .now() {
+            body.stringValue = notice.text
+            body.toolTip = notice.text
+            DispatchQueue.main.asyncAfter(deadline: notice.until) { [weak body] in
+                body?.stringValue = detail
+                body?.toolTip = detail
+            }
+        }
         body.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let text = NSStackView(views: [heading, body])
         text.orientation = .vertical
@@ -573,14 +595,8 @@ final class SetupWindow: NSObject {
     }
 
     private func build() {
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: Panel.width, height: 480),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
-        )
+        let window = Panel.window(height: 480)
         window.title = "Figxit Setup"
-        window.isReleasedWhenClosed = false
 
         let icon = NSImageView(image: NSApp.applicationIconImage)
         icon.translatesAutoresizingMaskIntoConstraints = false

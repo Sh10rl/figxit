@@ -2,7 +2,7 @@ import { accessSync, constants, existsSync, readdirSync, readFileSync, realpathS
 import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { version } from "../package.json";
-import { carapaceStatus, installCarapace, removeCarapace, updateCarapace } from "./carapace";
+import { carapaceStatus, checkCarapaceUpdate, installCarapace, removeCarapace, updateCarapace } from "./carapace";
 import { atuinDb } from "./history";
 import { appPath, atuinPaths, bundlePath, carapaceHome, ENGINE_SOCK, fileProblem, HELPER_SOCK, specsDir, userAliasesFile, userSpecsDir } from "./paths";
 
@@ -16,6 +16,7 @@ Usage:
   figxit doctor      Check the installation
   figxit extras      List the extra completions you can download, like aws and carapace
   figxit extras add aws     Download one. Also: extras remove aws
+  figxit carapace check     Check for a new carapace without installing it
   figxit carapace update    Check for a new carapace now and write its completions again
   figxit --version   Print the version
 `;
@@ -358,8 +359,7 @@ async function extrasCommand(args: string[]): Promise<number> {
   ];
   if (action === "--json") {
     const { brandIcon } = await import("./brands");
-    const fallback = (name: string) =>
-      name === "carapace" ? { icon: "sf:arrow.triangle.2.circlepath", tint: "8E44AD" } : { icon: "sf:cloud.fill", tint: name === "az" ? "0078D4" : "FF9900" };
+    const fallback = (name: string) => ({ icon: "sf:cloud.fill", tint: name === "az" ? "0078D4" : "FF9900" });
     const rows = list.map(({ name, title, state, bytes, size, note, info }) => ({ name, title, state, bytes, size, note, info, ...(brandIcon(name) ?? fallback(name)) }));
     console.log(JSON.stringify(rows));
     return 0;
@@ -377,8 +377,20 @@ function carapaceCheck(): [boolean | null, string, string] {
 }
 
 async function carapaceCommand(args: string[]): Promise<number> {
+  if (args[0] === "check") {
+    try {
+      const result = await checkCarapaceUpdate();
+      console.log(args.includes("--json") ? JSON.stringify(result) : result.updateAvailable
+        ? `carapace v${result.latest} is available${result.version ? ` (installed: v${result.version})` : ""}.`
+        : `carapace v${result.version} is up to date.`);
+      return 0;
+    } catch (error) {
+      console.error(`figxit: ${error instanceof Error ? error.message : String(error)}`);
+      return 1;
+    }
+  }
   if (args[0] !== "update") {
-    console.error("Usage: figxit carapace update");
+    console.error("Usage: figxit carapace check [--json] | figxit carapace update");
     return 1;
   }
   if (!carapaceStatus().installed) {

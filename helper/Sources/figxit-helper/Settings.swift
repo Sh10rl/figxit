@@ -16,6 +16,12 @@ private struct Extra: Decodable {
     let tint: String
 }
 
+private struct CarapaceCheck: Decodable {
+    let version: String?
+    let latest: String
+    let updateAvailable: Bool
+}
+
 final class SettingsWindow: NSObject {
     var updater: SPUUpdater?
     var onMenuBarVisibilityChanged: ((Bool) -> Void)?
@@ -23,7 +29,9 @@ final class SettingsWindow: NSObject {
     private let extras = NSStackView()
     private var extrasCard: NSView?
     private var extraList: [Extra] = []
-    private var downloading: Set<String> = []
+    private var pending: [String: String] = [:]
+    private var carapaceCheck: CarapaceCheck?
+    private var upToDateNotice: Panel.Notice?
     private var failures: [String: String] = [:]
     private let app = NSStackView()
     private let permissions = NSStackView()
@@ -100,14 +108,8 @@ final class SettingsWindow: NSObject {
     }
 
     private func build() {
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: Panel.width, height: 320),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
-        )
+        let window = Panel.window(height: 320)
         window.title = "Figxit Settings"
-        window.isReleasedWhenClosed = false
 
         for (toggle, action) in [(compact, #selector(toggleCompact)), (login, #selector(toggleLogin)), (updates, #selector(toggleUpdates)), (menuBar, #selector(toggleMenuBar)), (zed, #selector(toggleZed))] {
             toggle.target = self
@@ -218,21 +220,37 @@ final class SettingsWindow: NSObject {
         return (process.terminationStatus == 0, data, message.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    private func refreshExtras() {
+    private static func readExtras() -> [Extra]? {
         let result = Self.runEngine(["extras", "--json"])
-        extraList = (try? JSONDecoder().decode([Extra].self, from: result.output)) ?? []
+        return try? JSONDecoder().decode([Extra].self, from: result.output)
+    }
+
+    private func refreshExtras() {
+        extraList = Self.readExtras() ?? []
         fillExtras()
+    }
+
+    private func checkedRelease(for extra: Extra) -> CarapaceCheck? {
+        guard extra.name == "carapace", extra.state != "missing", let check = carapaceCheck,
+              check.version.map({ "v\($0)" }) == extra.note else { return nil }
+        return check
     }
 
     private func fillExtras() {
         let rows = extraList.map { extra -> NSView in
-            let busy = downloading.contains(extra.name)
+            let check = checkedRelease(for: extra)
+            let outdated = check?.updateAvailable ?? (extra.state == "outdated")
+            let installed = extra.state != "missing" && !outdated
+            var notice: Panel.Notice?
             let detail: String
             if let failure = failures[extra.name] {
                 detail = failure
-            } else if busy {
-                detail = "Downloading \(Self.megabytes(extra.bytes))…"
-            } else if extra.state == "installed" {
+            } else if let activity = pending[extra.name] {
+                detail = activity
+            } else if let check, outdated {
+                detail = "Update available: v\(check.latest)."
+            } else if installed {
+                if check != nil { notice = upToDateNotice }
                 detail = "\(extra.note.map { "\($0). " } ?? "Installed. ")\(Self.megabytes(extra.size)) on disk."
             } else if extra.state == "outdated" {
                 detail = "\(extra.note.map { "\($0). " } ?? "")A new version is available. \(Self.megabytes(extra.bytes)) download."
@@ -242,15 +260,19 @@ final class SettingsWindow: NSObject {
                 detail = "\(extra.note.map { "\($0). " } ?? "")\(Self.megabytes(extra.bytes)) download, \(Self.megabytes(extra.size)) on disk."
             }
             var trailing: [NSView] = []
-            if busy {
+            if pending[extra.name] != nil {
                 let spinner = NSProgressIndicator()
                 spinner.style = .spinning
                 spinner.controlSize = .small
                 spinner.startAnimation(nil)
                 trailing.append(spinner)
             } else {
-                let installed = extra.state == "installed"
-                let title = installed ? "Remove" : extra.state == "outdated" ? "Update" : "Download"
+                if extra.name == "carapace", extra.state != "missing" {
+                    let checkButton = NSButton(title: "Check for Updates", target: self, action: #selector(checkCarapace))
+                    checkButton.bezelStyle = .rounded
+                    trailing.append(checkButton)
+                }
+                let title = installed ? "Remove" : outdated ? "Update" : "Download"
                 let button = NSButton(title: title, target: self, action: #selector(changeExtra(_:)))
                 button.bezelStyle = .rounded
                 button.identifier = NSUserInterfaceItemIdentifier(extra.name)
@@ -261,30 +283,61 @@ final class SettingsWindow: NSObject {
                         .font: button.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize),
                     ])
                 } else {
-                    let symbol = extra.state == "outdated" ? "arrow.triangle.2.circlepath" : "icloud.and.arrow.down"
+                    let symbol = outdated ? "arrow.triangle.2.circlepath" : "icloud.and.arrow.down"
                     button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
                     button.imagePosition = .imageLeading
                 }
                 trailing.append(button)
             }
-            return Panel.row(icon: extra.icon, tint: extra.tint, title: extra.title, tag: extra.title == extra.name ? nil : extra.name, detail: detail, trailing: trailing, info: extra.info)
+            return Panel.row(icon: extra.icon, tint: extra.tint, title: extra.title, tag: extra.title == extra.name ? nil : extra.name, detail: detail, trailing: trailing, info: extra.info, notice: notice)
         }
         Panel.fill(extras, rows)
         extrasCard?.isHidden = rows.isEmpty
     }
 
-    @objc private func changeExtra(_ sender: NSButton) {
-        guard let name = sender.identifier?.rawValue, let extra = extraList.first(where: { $0.name == name }) else { return }
-        let action = extra.state == "installed" ? "remove" : "add"
+    @objc private func checkCarapace() {
+        let name = "carapace"
+        guard pending[name] == nil, extraList.contains(where: { $0.name == name && $0.state != "missing" }) else { return }
+        pending[name] = "Checking for updates…"
         failures[name] = nil
-        if action == "add" { downloading.insert(name) }
+        fillExtras()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Self.runEngine(["carapace", "check", "--json"])
+            let check = try? JSONDecoder().decode(CarapaceCheck.self, from: result.output)
+            // The periodic updater may have changed the installed version during the request.
+            let row = Self.readExtras()?.first { $0.name == name }
+            DispatchQueue.main.async {
+                self.pending[name] = nil
+                if let row, let index = self.extraList.firstIndex(where: { $0.name == name }) {
+                    self.extraList[index] = row
+                }
+                if result.ok, let check {
+                    self.carapaceCheck = check
+                    self.upToDateNotice = check.updateAvailable ? nil : ("Up to date (v\(check.version ?? check.latest)).", .now() + .seconds(3))
+                } else {
+                    self.failures[name] = result.error.isEmpty ? "Could not check for updates." : result.error
+                }
+                self.fillExtras()
+            }
+        }
+    }
+
+    @objc private func changeExtra(_ sender: NSButton) {
+        guard let name = sender.identifier?.rawValue, pending[name] == nil,
+              let extra = extraList.first(where: { $0.name == name }) else { return }
+        let outdated = checkedRelease(for: extra)?.updateAvailable ?? (extra.state == "outdated")
+        let action = extra.state != "missing" && !outdated ? "remove" : "add"
+        failures[name] = nil
+        pending[name] = action == "add" ? "Downloading \(Self.megabytes(extra.bytes))…" : "Removing…"
         fillExtras()
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Self.runEngine(["extras", action, name])
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
-                self.downloading.remove(name)
-                if !result.ok {
+                self.pending[name] = nil
+                if result.ok, name == "carapace" {
+                    self.carapaceCheck = nil
+                } else if !result.ok {
                     let message = result.error.hasPrefix("figxit: ") ? String(result.error.dropFirst(8)) : result.error
                     self.failures[name] = message.prefix(1).uppercased() + message.dropFirst()
                 }

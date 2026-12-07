@@ -80,6 +80,67 @@ test("doctor says which user spec it skips and why", () => {
   }
 });
 
+test("carapace check reads fresh release metadata without downloading, generating, or changing updater state", async () => {
+  const work = mkdtempSync(join(tmpdir(), "figxit-carapace-check-"));
+  const home = join(work, "carapace");
+  const trees = join(work, "trees");
+  const bin = join(home, "bin", "carapace");
+  const state = join(home, "state.json");
+  const requests: string[] = [];
+  let latest = "1.10.0";
+  let duringCheck: (() => void) | undefined;
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch(request) {
+      const { pathname, origin } = new URL(request.url);
+      requests.push(pathname);
+      duringCheck?.();
+      if (pathname !== "/latest" || !latest) return new Response(null, { status: 503 });
+      const arch = process.arch === "arm64" ? "arm64" : "amd64";
+      const assets = [`darwin_${arch}.tar.gz`, "checksums.txt"].map((suffix) => ({
+        name: `carapace-bin_${latest}_${suffix}`, size: 100, browser_download_url: `${origin}/${suffix}`,
+      }));
+      return Response.json({ tag_name: `v${latest}`, assets });
+    },
+  });
+  const env = { ...pinnedEnv(work), FIGXIT_CARAPACE_HOME: home, FIGXIT_CARAPACE_SPECS: trees, FIGXIT_CARAPACE_RELEASE: new URL("/latest", server.url).href };
+  const check = async () => {
+    const proc = Bun.spawn([process.execPath, cli, "carapace", "check", "--json"], { env, stdout: "pipe", stderr: "pipe" });
+    const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    return { code, out, err };
+  };
+  try {
+    expect(await check()).toMatchObject({ code: 1, err: expect.stringContaining("not downloaded") });
+    expect(requests).toEqual([]);
+    mkdirSync(join(home, "bin"), { recursive: true });
+    mkdirSync(trees);
+    writeFileSync(join(trees, "fixture.json"), "{}");
+    const script = '#!/bin/sh\nexit 1\n';
+    writeFileSync(bin, script, { mode: 0o755 });
+    const cached = JSON.stringify({ version: "1.9.0", latest: "1.9.0", checkedAt: Date.now(), commands: 42 });
+    writeFileSync(state, cached);
+    const available = await check();
+    expect(available.code).toBe(0);
+    expect(JSON.parse(available.out)).toEqual({ version: "1.9.0", latest, updateAvailable: true });
+    expect(readFileSync(state, "utf8")).toBe(cached);
+    latest = "";
+    expect(await check()).toMatchObject({ code: 1, err: expect.stringContaining("HTTP 503") });
+    latest = "1.10.0";
+    const updated = JSON.stringify({ version: latest, commands: 47 });
+    duringCheck = () => writeFileSync(state, updated);
+    const current = await check();
+    expect(current.code).toBe(0);
+    expect(JSON.parse(current.out)).toEqual({ version: latest, latest, updateAvailable: false });
+    expect(requests).toEqual(["/latest", "/latest", "/latest"]);
+    expect(readFileSync(state, "utf8")).toBe(updated);
+    expect(readFileSync(join(trees, "fixture.json"), "utf8")).toBe("{}");
+    expect(readFileSync(bin, "utf8")).toBe(script);
+  } finally {
+    server.stop(true);
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
 test("carapace help distinguishes estimated coverage from the installed command count", () => {
   const work = mkdtempSync(join(tmpdir(), "figxit-extra-help-"));
   try {

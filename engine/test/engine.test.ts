@@ -1289,6 +1289,8 @@ describe("specs", () => {
   test("figxit completes its own commands", async () => {
     expect(await labels("figxit ")).toContain("doctor");
     expect(await labels("figxit init ")).toEqual(["bash", "fish", "zsh"]);
+    expect(await labels("figxit carapace ch")).toContain("check");
+    expect(await labels("figxit carapace check --j")).toContain("--json");
   });
 
   test("the name of a folder with no slash lists Run and the folders in it", async () => {

@@ -97,14 +97,8 @@ final class DoctorWindow: NSObject {
     }
 
     private func build() {
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: Panel.width, height: 480),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
-        )
+        let window = Panel.window(height: 480)
         window.title = "Figxit Doctor"
-        window.isReleasedWhenClosed = false
 
         let icon = NSImageView(image: NSApp.applicationIconImage)
         icon.translatesAutoresizingMaskIntoConstraints = false

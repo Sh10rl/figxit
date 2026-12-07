@@ -39,6 +39,10 @@
     "slug": "bun",
     "hex": "000000"
   },
+  "carapace": {
+    "slug": "carapace",
+    "hex": "000000"
+  },
   "cargo": {
     "slug": "rust",
     "hex": "000000"

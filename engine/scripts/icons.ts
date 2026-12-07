@@ -4,6 +4,7 @@ import * as icons from "simple-icons";
 
 const COMMANDS: Record<string, string[]> = {
   git: ["git"],
+  carapace: ["carapace"],
   github: ["gh", "hub"],
   gitlab: ["glab"],
   docker: ["docker", "docker-compose"],
@@ -117,7 +118,15 @@ const LINKS = ["github", "discord"];
 
 const root = join(import.meta.dir, "../..");
 const out = join(root, "helper/Resources/icons");
-const bySlug = new Map(Object.values(icons).map((icon) => [icon.slug, icon]));
+const bySlug = new Map<string, { svg: string; hex: string }>(
+  Object.values(icons).map((icon) => [icon.slug, icon]),
+);
+// The carapace-sh organization avatar, cropped to its glyph; the tile supplies the background.
+// https://avatars.githubusercontent.com/u/160910168?v=4
+bySlug.set("carapace", {
+  hex: "000000",
+  svg: '<svg role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><title>Carapace</title><path d="M0 0h2.4v12H0zM4 6l6-6v4.8h14v2.4H10V12zM24 24h-2.4V12H24zM20 18l-6 6v-4.8H0v-2.4h14V12z"/></svg>',
+});
 const brands: Record<string, { slug: string; hex: string }> = {};
 const missing: string[] = [];
 

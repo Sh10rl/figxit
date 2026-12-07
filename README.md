@@ -164,6 +164,7 @@ You need an Apple Silicon Mac with macOS 13 or later, and zsh, bash 5, or fish 4
 New versions install from the menu bar icon. If something looks off, run `figxit doctor`.
 
 To hide the menu bar icon, turn off **Show in menu bar** in Settings. Run `figxit open` to show it again and open Settings.
+Press **⌘W** to close the Settings window. Figxit keeps running in the background.
 
 ## Keys
 
@@ -211,10 +212,12 @@ Until you download one, typing `aws ` (or `az `, `gcloud `) shows a row to downl
 The Fig specs stopped updating in May 2025. [carapace](https://carapace.sh) supplies newer completions. In Settings > Extra completions, hover over the info icon beside carapace to see when Figxit uses it and how many commands it covers. Before installation, the count is an estimate. `figxit doctor` reports the installed count.
 
 The tooltip uses the **Popup theme** setting. With **System** selected, it follows your Mac’s appearance.
+Once carapace is installed, **Check for Updates** checks its release without downloading anything. If it’s up to date, the row shows the installed version and disk usage again after three seconds. If a newer version is available, click **Update** to install it.
 
 ```bash
 figxit extras add carapace     # download carapace (20 MB) and write its completions
-figxit carapace update         # check for a new carapace now
+figxit carapace check          # check for a new release without installing it
+figxit carapace update         # install the latest release if needed
 figxit extras remove carapace  # remove it
 ```
 

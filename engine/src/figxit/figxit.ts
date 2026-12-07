@@ -17,6 +17,18 @@ export const figxit: Spec = {
       description: "Check the installation",
       options: [{ name: "--json", description: "Print the result as JSON" }],
     },
+    {
+      name: "carapace",
+      description: "Manage Figxit's copy of carapace",
+      subcommands: [
+        {
+          name: "check",
+          description: "Check for a new release without installing it",
+          options: [{ name: "--json", description: "Print the result as JSON" }],
+        },
+        { name: "update", description: "Install the latest release and regenerate completions" },
+      ],
+    },
   ],
   options: [
     { name: ["--version", "-v"], description: "Print the version" },

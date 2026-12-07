@@ -349,7 +349,7 @@ interface Release {
   bytes: number;
 }
 
-async function latestRelease(): Promise<Release> {
+async function latestAsset() {
   const response = await fetch(RELEASE_URL, {
     headers: { Accept: "application/vnd.github+json" },
     signal: AbortSignal.timeout(30_000),
@@ -361,10 +361,25 @@ async function latestRelease(): Promise<Release> {
   const archive = release.assets.find((asset) => asset.name === `carapace-bin_${version}_darwin_${arch}.tar.gz`);
   const sums = release.assets.find((asset) => asset.name === `carapace-bin_${version}_checksums.txt`);
   if (!archive || !sums) throw new Error(`carapace ${version} has no macOS ${arch} download`);
-  const list = await (await fetch(sums.browser_download_url, { signal: AbortSignal.timeout(30_000) })).text();
-  const sha256 = new RegExp(`^([0-9a-f]{64})\\s+${archive.name.replaceAll(".", "\\.")}$`, "m").exec(list)?.[1];
+  return { version, archive, sums };
+}
+
+/** Check release metadata without writing to the updater's state or downloading any assets. */
+export async function checkCarapaceUpdate() {
+  if (!existsSync(binary())) throw new Error("carapace is not downloaded. Run figxit extras add carapace");
+  const { version: latest } = await latestAsset();
+  if (!existsSync(binary())) throw new Error("carapace was removed during the check");
+  const version = readState().version ?? null;
+  return { version, latest, updateAvailable: version === null || Bun.semver.order(latest, version) > 0 };
+}
+
+async function latestRelease(): Promise<Release> {
+  const { version, archive, sums } = await latestAsset();
+  const response = await fetch(sums.browser_download_url, { signal: AbortSignal.timeout(30_000) });
+  if (!response.ok) throw new Error(`checksum download failed: HTTP ${response.status}`);
+  const sha256 = new RegExp(`^([0-9a-f]{64})\\s+${archive.name.replaceAll(".", "\\.")}$`, "m").exec(await response.text())?.[1];
   if (!sha256) throw new Error(`no checksum for ${archive.name}`);
-  return { version, url: archive.browser_download_url, sha256, bytes: archive.size };
+  return { version, url: archive.browser_download_url, bytes: archive.size, sha256 };
 }
 
 async function installBinary(release: Release): Promise<void> {
