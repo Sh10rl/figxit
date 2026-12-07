@@ -223,21 +223,25 @@ export function convertCarapace(command: CaraCommand): Spec {
 export const CARAPACE_GENERATOR: Spec = {
   trigger: "/",
   getQueryTerm: "/",
-  custom: async (tokens: string[], run: (input: unknown) => Promise<{ stdout: string; status: number }>) => {
+  custom: async (
+    tokens: string[],
+    run: (input: unknown) => Promise<{ stdout: string; status: number }>,
+    { optionHead = "" }: { optionHead?: string } = {},
+  ) => {
     const word = tokens[tokens.length - 1] ?? "";
-    const dir = word.slice(0, word.lastIndexOf("/") + 1);
+    const prefix = optionHead + word.slice(0, word.lastIndexOf("/") + 1);
     const { stdout, status } = await run({
       command: binary(),
-      args: [tokens[0], "export", ...tokens.slice(0, -1), dir],
+      args: [tokens[0], "export", ...tokens.slice(0, optionHead ? -2 : -1), prefix],
       env: carapaceEnv(),
       timeout: EXPORT_TIMEOUT_MS,
     });
-    return status === 0 ? carapaceValues(stdout, dir) : [];
+    return status === 0 ? carapaceValues(stdout, prefix) : [];
   },
 };
 
-/** Turns `carapace <cmd> export` output into Fig suggestions, relative to the folder being typed. */
-export function carapaceValues(stdout: string, dir: string): Spec[] {
+/** Strip the option and directory prefix that suggest adds back when displaying and inserting a value. */
+export function carapaceValues(stdout: string, prefix: string): Spec[] {
   let reply: { nospace?: string; values?: { value: string; description?: string; tag?: string }[] };
   try {
     reply = JSON.parse(stdout);
@@ -246,11 +250,11 @@ export function carapaceValues(stdout: string, dir: string): Spec[] {
   }
   const nospace = reply.nospace ?? "";
   return (reply.values ?? []).map((value) => {
-    const name = dir && value.value.startsWith(dir) ? value.value.slice(dir.length) : value.value;
+    const name = prefix && value.value.startsWith(prefix) ? value.value.slice(prefix.length) : value.value;
     const item: Spec = { name };
     if (value.description) item.description = value.description;
     if (/^(files|directories)$/.test(value.tag ?? "")) item.type = name.endsWith("/") ? "folder" : "file";
-    else if (nospace === "*" || (name !== "" && nospace.includes(name.slice(-1)))) item.insertValue = name;
+    if (item.type === "folder" || nospace === "*" || (name !== "" && nospace.includes(name.slice(-1)))) item.insertValue = name;
     return item;
   });
 }
@@ -280,6 +284,15 @@ function fill(args: Spec | Spec[]): Spec | Spec[] {
   return Array.isArray(args) ? filled : filled[0]!;
 }
 
+function hasArgs(node: Spec): boolean {
+  return Array.isArray(node.args) ? node.args.length > 0 : node.args != null;
+}
+
+function mergeArgs(merged: Spec, cara: Spec) {
+  if (hasArgs(merged)) merged.args = fill(merged.args);
+  else if (hasArgs(cara)) merged.args = cara.args;
+}
+
 /**
  * Union of the Fig spec and the carapace tree. carapace adds the subcommands and options Fig lacks
  * and refreshes descriptions. Nothing Fig has is dropped: carapace's tree is incomplete for some
@@ -287,9 +300,12 @@ function fill(args: Spec | Spec[]): Spec | Spec[] {
  */
 export function mergeCarapace(fig: Spec | null, cara: Spec, root = true): Spec {
   if (!fig) return cara;
-  if (!cara.options && !cara.subcommands) return fig;
+  const aliases = root ? undefined : new Set(names(fig));
+  const originalCount = aliases?.size;
+  if (aliases) for (const name of names(cara)) aliases.add(name);
+  if (!cara.options?.length && !cara.subcommands?.length && !hasArgs(cara) && aliases?.size === originalCount) return fig;
   const node: Spec = { ...fig, description: cara.description ?? fig.description };
-  if (!root) node.name = [...new Set([...names(fig), ...names(cara)])];
+  if (aliases) node.name = [...aliases];
 
   const options: Spec[] = [...(fig.options ?? [])];
   for (const option of cara.options ?? []) {
@@ -306,8 +322,8 @@ export function mergeCarapace(fig: Spec | null, cara: Spec, root = true): Spec {
     };
     if (option.isRepeatable) merged.isRepeatable = mine.isRepeatable ?? true;
     if (option.isPersistent) merged.isPersistent = true;
-    if (mine.args) merged.args = fill(mine.args);
-    else if (option.args) merged.args = option.args;
+    if (mine.requiresSeparator == null && option.requiresSeparator != null) merged.requiresSeparator = option.requiresSeparator;
+    mergeArgs(merged, option);
     options[at] = merged;
   }
   if (options.length) node.options = options;
@@ -319,7 +335,7 @@ export function mergeCarapace(fig: Spec | null, cara: Spec, root = true): Spec {
     else subcommands[at] = mergeCarapace(subcommands[at]!, sub, false);
   }
   if (subcommands.length) node.subcommands = subcommands;
-  if (fig.args) node.args = fill(fig.args);
+  mergeArgs(node, cara);
   return node;
 }
 

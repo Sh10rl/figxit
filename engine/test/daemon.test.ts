@@ -51,6 +51,22 @@ describe("daemon", () => {
   let shell: Socket | undefined;
   let daemon: ReturnType<typeof Bun.spawn> | undefined;
   let helper: ReturnType<typeof Bun.listen> | undefined;
+  let helperPeer: Socket | undefined;
+  let gates: Bun.Server<undefined>;
+  const pending = new Map<string, (values: string[]) => void>();
+  const settled = new Set<string>();
+  const cases = ["wait", "empty", "esc", "dismiss", "execute", "hidden", "replace", "switch", "disconnect"];
+
+  async function connectShell() {
+    const receive = lines((reply) => {
+      const f = reply.split(SEP);
+      if (f[0] === "Q") peer.write(line("C", f[1]!, 5, COL, 120, 30, "") + "\n");
+      else replies.push(reply);
+    });
+    const peer = await Bun.connect({ unix: join(work, "e.sock"), socket: { data: (_socket, chunk) => receive(chunk) } });
+    peer.write(line("H", process.pid, "", "", `${join(work, "bin")}:${process.env.PATH ?? ""}`, "") + "\n");
+    return peer;
+  }
 
   beforeAll(async () => {
     mkdirSync(cwd);
@@ -60,43 +76,67 @@ describe("daemon", () => {
     mkdirSync(join(work, "bin"));
     writeFileSync(join(work, "bin", "zoxide"), "#!/bin/sh\nsleep 0.1\necho /tmp/alpha\necho /tmp/alps\n", { mode: 0o755 });
     const fromEngine = lines((reply) => shown.push(JSON.parse(reply)));
-    helper = Bun.listen({ unix: join(work, "h.sock"), socket: { data: (_socket, chunk) => fromEngine(chunk) } });
-    const env = { ...pinnedEnv(work), FIGXIT_SOCK: join(work, "e.sock"), FIGXIT_HELPER_SOCK: join(work, "h.sock") };
-    daemon = Bun.spawn([process.execPath, join(import.meta.dir, "../src/main.ts"), "daemon", work], { env, stdout: "ignore", stderr: "ignore" });
-    const toShell = lines((reply) => {
-      const f = reply.split(SEP);
-      if (f[0] === "Q") shell?.write(line("C", f[1]!, 5, COL, 120, 30, "") + "\n");
-      else replies.push(reply);
+    helper = Bun.listen({ unix: join(work, "h.sock"), socket: { data: (peer, chunk) => { helperPeer = peer; fromEngine(chunk); } } });
+    gates = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        const [, name, done] = new URL(request.url).pathname.split("/");
+        if (done) {
+          settled.add(name!);
+          return new Response(null, { status: 204 });
+        }
+        const { promise, resolve } = Promise.withResolvers<Response>();
+        pending.set(name!, (values) => resolve(Response.json(values)));
+        return promise;
+      },
     });
+    mkdirSync(join(work, "user-specs"));
+    writeFileSync(join(work, "user-specs/slow-tool.js"), `
+      export default { name: "slow-tool", subcommands: ${JSON.stringify(cases)}.map(name => ({
+        name, args: { generators: { custom: async () => {
+          const url = "http://127.0.0.1:${gates.port}/" + name;
+          const values = await (await fetch(url)).json();
+          // Signal on the next turn, after the generator result reaches the daemon.
+          setImmediate(() => fetch(url + "/done"));
+          return values;
+        } } }
+      })) };
+    `);
+    const env = {
+      ...pinnedEnv(work), FIGXIT_SOCK: join(work, "e.sock"), FIGXIT_HELPER_SOCK: join(work, "h.sock"),
+      FIGXIT_CARAPACE_HOME: join(work, "carapace"), FIGXIT_CARAPACE_SPECS: join(work, "carapace-specs"),
+    };
+    daemon = Bun.spawn([process.execPath, join(import.meta.dir, "../src/main.ts"), "daemon", work], { env, stdout: "ignore", stderr: "ignore" });
     for (const stop = Date.now() + 15000; !shell && Date.now() < stop; await Bun.sleep(50)) {
-      shell = await Bun.connect({ unix: join(work, "e.sock"), socket: { data: (_socket, chunk) => toShell(chunk) } }).catch(() => undefined);
+      shell = await connectShell().catch(() => undefined);
     }
-    shell?.write(line("H", process.pid, "", "", `${join(work, "bin")}:${process.env.PATH ?? ""}`, "") + "\n");
   }, 20000);
 
   afterAll(() => {
     shell?.end();
     daemon?.kill();
     helper?.stop(true);
+    gates.stop(true);
     rmSync(work, { recursive: true, force: true });
   });
 
-  function edit(text: string, cursor = [...text].length): number {
+  function edit(text: string, cursor = [...text].length, peer = shell): number {
     const from = shown.length;
-    shell?.write(`${line("E", cursor, cwd, text, "120 30")}\n`);
+    peer?.write(`${line("E", cursor, cwd, text, "120 30")}\n`);
     return from;
   }
 
-  function type(text: string, cursor = [...text].length): number {
-    shell?.write("L\n");
-    return edit(text, cursor);
+  function type(text: string, cursor = [...text].length, peer = shell): number {
+    peer?.write("L\n");
+    return edit(text, cursor, peer);
   }
 
   const show = (from: number) => until(() => shown.slice(from).find((message) => message.cmd === "show"));
 
-  function accept(): Promise<string | undefined> {
+  function accept(peer = shell): Promise<string | undefined> {
     const from = replies.length;
-    shell?.write("A\n");
+    peer?.write("A\n");
     return until(() => replies.slice(from).find((reply) => reply.startsWith(`A${SEP}`)));
   }
 
@@ -175,6 +215,76 @@ describe("daemon", () => {
     shell?.write(line("K", "down") + "\n");
     expect(await accept()).toBe(line("A", -1, ""));
   }, 20000);
+
+  async function slow(name: string, peer = shell) {
+    expect((await show(type("make dep", undefined, peer)))?.items[0]?.label).toBe("deploy");
+    const from = edit(`slow-tool ${name} `, undefined, peer);
+    const release = await until(() => pending.get(name));
+    expect(release).toBeDefined();
+    return {
+      from,
+      async finish(values = ["slow-value"]) {
+        release!(values);
+        expect(await until(() => settled.has(name) || undefined)).toBe(true);
+      },
+    };
+  }
+
+  test("a slow result replaces the old popup without another edit", async () => {
+    const { from, finish } = await slow("wait");
+    // The daemon is a separate process; cross its former 300 ms display deadline.
+    await Bun.sleep(410);
+    expect(await accept()).toBe(line("A", -1, ""));
+    await finish();
+    expect((await show(from))?.items.map((item: { label: string }) => item.label)).toEqual(["slow-value"]);
+    expect(shown.slice(from).some((m) => m.cmd === "hide")).toBe(false);
+  });
+
+  test("an empty result closes the old popup", async () => {
+    const { from, finish } = await slow("empty");
+    await finish([]);
+    expect(await until(() => shown.slice(from).find((m) => m.cmd === "hide"))).toBeDefined();
+    expect(await accept()).toBe(line("A", -1, ""));
+  });
+
+  for (const [name, message] of [["esc", line("K", "esc")], ["dismiss", "N"], ["execute", "X"], ["hidden", ""]] as const) {
+    test(`a slow result stays dismissed after ${name}`, async () => {
+      const { from, finish } = await slow(name);
+      const at = replies.length;
+      if (message) shell!.write(message + "\n");
+      else helperPeer!.write('{"event":"hidden"}\n');
+      expect(await until(() => replies.slice(at).find((r) => r === line("S", 0)))).toBeDefined();
+      await finish();
+      expect(await accept()).toBe(line("A", -1, ""));
+      expect(shown.slice(from).some((m) => m.cmd === "show")).toBe(false);
+    });
+  }
+
+  for (const name of ["replace", "switch"]) {
+    test(`a slow result cannot overwrite a newer edit: ${name}`, async () => {
+      const { finish } = await slow(name);
+      const peer = name === "switch" ? await connectShell() : shell;
+      try {
+        const from = edit("make bu", undefined, peer);
+        expect((await show(from))?.items[0]?.label).toBe("build");
+        await finish();
+        expect(await accept(peer)).toBe(line("A", 2, "build "));
+        expect(shown.slice(from).some((m) => m.items?.some((i: { label: string }) => i.label === "slow-value"))).toBe(false);
+      } finally {
+        if (peer !== shell) peer?.end();
+      }
+    });
+  }
+
+  test("a disconnected shell's slow result cannot reopen the popup", async () => {
+    const peer = await connectShell();
+    const { from, finish } = await slow("disconnect", peer);
+    peer.end();
+    expect(await until(() => shown.slice(from).find((m) => m.cmd === "hide"))).toBeDefined();
+    await finish();
+    expect(await accept()).toBe(line("A", -1, ""));
+    expect(shown.slice(from).some((m) => m.cmd === "show")).toBe(false);
+  });
 
   test("a cursor past the end of the line is read as the end", async () => {
     const message = await show(type("cd 🎉", 99));

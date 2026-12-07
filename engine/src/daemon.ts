@@ -18,7 +18,6 @@ const VISIBLE = 8;
 const SETTLE_MS = 12;
 const FOCUS_MS = 250;
 const CURSOR_MS = 500;
-const LOADING_MS = 300;
 const ORIGIN_MS = 1000;
 const ENTER_INSERTS = join(dirname(SOCK), "enter-inserts");
 const FOCUS_FORMAT = "#{window_active} #{pane_active} #{pane_in_mode}";
@@ -261,8 +260,6 @@ async function edit(s: Session, cursor: number, cwd: string, buffer: string) {
     present(s, result.now, false, buffer, cursor);
     if (!(await anchor(s, seq, result.now, cwd, buffer))) return;
     render(s);
-  } else if (s.visible) {
-    setTimeout(() => seq === s.seq && !s.fresh && hide(s), LOADING_MS);
   }
 
   if (!result.more) return;

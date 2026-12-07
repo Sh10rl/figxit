@@ -1,8 +1,8 @@
 process.env.FIGXIT_SPECS = "off";
 process.env.FIGXIT_USER_SPECS = "/nonexistent/figxit-user-specs";
 
-import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Spec } from "../src/specs";
@@ -22,6 +22,39 @@ const { CARAPACE_GENERATOR, carapaceEnv, carapaceValues, convertCarapace, mergeC
 const { suggest } = await import("../src/suggest");
 const { History } = await import("../src/history");
 const { registerSpec } = await import("../src/specs");
+
+beforeAll(() => {
+  const bin = join(home, "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "carapace"), `#!/bin/sh
+printf '%s\\0' "$@" >> '${root}/'"$1".argv
+printf '%s\\n' "$XDG_CONFIG_HOME" "$CARAPACE_BRIDGES" > '${root}/'"$1".env
+case "$1" in
+  crate-tool) printf '%s' '{"values":[{"value":"syscall_wrapper","description":"member"}]}' ;;
+  leaf-*) printf '%s' '{"values":[{"value":"dynamic-value"}]}' ;;
+  attached-*)
+    for word in "$@"; do last=$word; done
+    case "$last" in
+      --color=|-c=) printf '{"values":[{"value":"%sred"}]}' "$last" ;;
+      --path=src/) printf '%s' '{"nospace":"/","values":[{"value":"--path=src/main.rs","tag":"files"},{"value":"--path=src/maps/","tag":"directories"}]}' ;;
+      '') printf '%s' '{"values":[{"value":"red-spaced"}]}' ;;
+      *) exit 1 ;;
+    esac ;;
+  bad-json) printf '%s' 'invalid JSON' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 });
+});
+
+function recordedArgs(command: string) {
+  return readFileSync(join(root, `${command}.argv`), "utf8").split("\0").slice(0, -1);
+}
+
+const history = new History("/nonexistent");
+async function complete(buffer: string, now = Date.now()) {
+  const result = await suggest(buffer, buffer.length, root, history, now);
+  return result.more ? await result.more : result.now;
+}
 
 describe("carapace spec to Fig spec", () => {
   const tree = convertCarapace({
@@ -112,6 +145,42 @@ describe("merging into the Fig spec", () => {
   test("a tree with no flags or commands leaves the Fig spec as it is", () => {
     expect(mergeCarapace(fig, { name: ["cargo"] })).toBe(fig);
   });
+
+  for (const [kind, args] of [["missing", undefined], ["empty", []], ["null", null]] as const) {
+    test(`a merged leaf's alias completes positional values with ${kind} Fig args`, async () => {
+      const command = `leaf-${kind}`;
+      const child = { name: "child", args };
+      registerSpec(command, mergeCarapace(
+        { name: command, subcommands: [child] },
+        { name: command, subcommands: [{ name: ["child", "c"], args: { generators: CARAPACE_GENERATOR } }] },
+      ));
+      expect((await complete(`${command} c dy`))?.items.map((item) => item.label)).toEqual(["dynamic-value"]);
+      expect(recordedArgs(command)).toEqual([command, "export", command, "c", ""]);
+      expect(child).toEqual({ name: "child", args });
+    });
+  }
+
+  test("an alias-only leaf keeps Fig's positional value sources in order", () => {
+    const args = [{ suggestions: ["a"] }, { generators: figGenerator }, { template: "folders" }, { isCommand: true }, { loadSpec: "git" }];
+    const fig = { name: "tool", subcommands: [{ name: "child", args }] };
+    const cara = { name: "tool", subcommands: [{ name: ["child", "c"] }] };
+    const child = mergeCarapace(fig, cara).subcommands[0];
+    expect(child.name).toEqual(["child", "c"]);
+    expect(child.args).toEqual(args);
+    expect(fig.subcommands[0]!.name).toBe("child");
+  });
+
+  test("merged options inherit the separator unless Fig specifies one", async () => {
+    const options = [{ name: "--inherit" }, { name: "--explicit", requiresSeparator: false }, { name: "--custom", requiresSeparator: ":" }];
+    registerSpec("separator-tool", mergeCarapace(
+      { name: "separator-tool", options },
+      { name: "separator-tool", options: options.map(({ name }) => ({ name, requiresSeparator: true })) },
+    ));
+    const items = (await complete("separator-tool --"))?.items ?? [];
+    expect(Object.fromEntries(items.map((item) => [item.label, item.insert]))).toEqual({
+      "--inherit": "--inherit=", "--explicit": "--explicit ", "--custom": "--custom:",
+    });
+  });
 });
 
 describe("carapace export values", () => {
@@ -125,7 +194,7 @@ describe("carapace export values", () => {
     });
     expect(carapaceValues(out, "src/")).toEqual([
       { name: "main.rs", type: "file" },
-      { name: "bin/", type: "folder" },
+      { name: "bin/", type: "folder", insertValue: "bin/" },
     ]);
   });
 
@@ -140,6 +209,74 @@ describe("carapace export values", () => {
   test("output that is not JSON gives no rows", () => {
     expect(carapaceValues("panic: oops", "")).toEqual([]);
   });
+});
+
+describe("carapace attached values", () => {
+  function options(command: string) {
+    registerSpec(command, { name: command, options: [
+      { name: ["--color", "-c"], args: { generators: CARAPACE_GENERATOR } },
+      { name: "--path", args: { generators: CARAPACE_GENERATOR } },
+      { name: "--mode", args: { name: "mode" } },
+    ] });
+  }
+
+  for (const [command, head] of [["attached-long", "--color="], ["attached-short", "-c="]] as const) {
+    test(`${head} is one export argument and appears once on insertion`, async () => {
+      options(command);
+      const result = await complete(`${command} ${head}re`);
+      expect(result?.items).toMatchObject([{ label: `${head}red`, insert: `${head}red ` }]);
+      expect(result?.remove).toBe(`${head}re`.length);
+      expect(recordedArgs(command)).toEqual([command, "export", command, head]);
+    });
+  }
+
+  test("a completed option and a shell alias survive an attached-value query", async () => {
+    const command = "attached-context";
+    options(command);
+    const line = "ac --mode=fast --color=re";
+    const result = await suggest(line, line.length, root, history, Date.now(), new Map([["ac", command]]));
+    expect((await result.more)?.items[0]?.insert).toBe("--color=red ");
+    expect(recordedArgs(command)).toEqual([command, "export", command, "--mode=fast", "--color="]);
+  });
+
+  test("attached path values insert their directory once and leave folders open", async () => {
+    const command = "attached-path";
+    options(command);
+    const result = await complete(`${command} --path=src/ma`);
+    expect(result?.items.map((i) => [i.label, i.insert])).toEqual([
+      ["--path=src/main.rs", "--path=src/main.rs "], ["--path=src/maps/", "--path=src/maps/"],
+    ]);
+    expect(result?.remove).toBe("--path=src/ma".length);
+    expect(recordedArgs(command)).toEqual([command, "export", command, "--path=src/"]);
+  });
+
+  test("export caches attached and separate values independently across keystrokes", async () => {
+    const command = "attached-cache";
+    options(command);
+    const now = Date.now();
+    for (const value of ["r", "re"]) expect((await complete(`${command} --color=${value}`, now))?.items[0]?.label).toBe("--color=red");
+    for (const value of ["r", "re"]) expect((await complete(`${command} --color ${value}`, now))?.items[0]?.label).toBe("red-spaced");
+    expect(recordedArgs(command)).toEqual([command, "export", command, "--color=", command, "export", command, "--color", ""]);
+  });
+
+  test("ordinary Fig generators still receive separate tokens and reuse the same query", async () => {
+    const calls: string[][] = [];
+    const command = "fig-color";
+    const generator = { custom(tokens: string[]) { calls.push(tokens); return ["red"]; } };
+    registerSpec(command, { name: command, options: [{ name: "--color", args: { generators: generator } }] });
+    const now = Date.now();
+    expect((await complete(`${command} --color=re`, now))?.items[0]?.label).toBe("--color=red");
+    expect((await complete(`${command} --color r`, now))?.items[0]?.label).toBe("red");
+    expect(calls).toEqual([[command, "--color", "re"]]);
+  });
+
+  for (const command of ["bad-json", "bad-exit"]) {
+    test(`${command} leaves static values available`, async () => {
+      registerSpec(command, { name: command, options: [{ name: "--mode", args: { suggestions: ["safe"], generators: CARAPACE_GENERATOR } }] });
+      expect((await complete(`${command} --mode=`))?.items.map((i) => i.label)).toEqual(["--mode=safe"]);
+      expect(recordedArgs(command)).toEqual([command, "export", command, "--mode="]);
+    });
+  }
 });
 
 describe("isolation from the user's carapace", () => {
@@ -161,15 +298,6 @@ describe("isolation from the user's carapace", () => {
   });
 
   test("completion runs Figxit's own binary by path with the isolated environment", async () => {
-    const bin = join(home, "bin");
-    mkdirSync(bin, { recursive: true });
-    const log = join(root, "call.log");
-    writeFileSync(
-      join(bin, "carapace"),
-      `#!/bin/sh\nprintf '%s\\n' "$*" "$XDG_CONFIG_HOME" "$CARAPACE_BRIDGES" > '${log}'\n` +
-        `printf '%s' '{"values":[{"value":"syscall_wrapper","description":"member"}]}'\n`,
-    );
-    chmodSync(join(bin, "carapace"), 0o755);
     registerSpec("crate-tool", {
       name: "crate-tool",
       subcommands: [{ name: "test", options: [{ name: "-p", args: { name: "package", generators: CARAPACE_GENERATOR } }] }],
@@ -180,8 +308,8 @@ describe("isolation from the user's carapace", () => {
     delete process.env.CARAPACE_BRIDGES;
     const list = result.more ? await result.more : result.now;
     expect(list?.items.map((i) => i.label)).toEqual(["syscall_wrapper"]);
-    const [args, config, bridges] = readFileSync(log, "utf8").split("\n");
-    expect(args).toBe("crate-tool export crate-tool test -p ");
+    const [config, bridges] = readFileSync(join(root, "crate-tool.env"), "utf8").split("\n");
+    expect(recordedArgs("crate-tool")).toEqual(["crate-tool", "export", "crate-tool", "test", "-p", ""]);
     expect(config).toBe(join(home, "config"));
     expect(bridges).toBe("");
   });

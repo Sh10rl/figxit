@@ -1,5 +1,6 @@
 import { expandCommandWords, type Aliases } from "./aliases";
 import { ICONS, type Icon } from "./brands";
+import { CARAPACE_GENERATOR } from "./carapace";
 import { escapePath, fileCandidates, lookup, pathExists, queryHead, type GenContext, type Lookup } from "./generators";
 import type { History } from "./history";
 import { projectCandidates, repoRoot, type Candidate } from "./sources";
@@ -230,7 +231,8 @@ async function complete(
       const plain = ![...valueWords, valuePrefix].some((word) => SHELL.test(word) || BARE.test(word));
       const ctx: GenContext = { tokens: [...valueWords, valuePrefix], cwd, prefix: valuePrefix, plain };
       for (const generator of emitted.generators) {
-        slots.push({ found: lookup(generator, ctx, now), head: queryHead(generator, valuePrefix), filtered: generator.filtered === true });
+        const input = generator === CARAPACE_GENERATOR && optionHead ? { ...ctx, optionHead } : ctx;
+        slots.push({ found: lookup(generator, input, now), head: queryHead(generator, valuePrefix), filtered: generator.filtered === true });
       }
     }
   }

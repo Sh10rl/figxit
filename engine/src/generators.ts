@@ -11,6 +11,7 @@ export interface GenContext {
   tokens: string[];
   cwd: string;
   prefix: string;
+  optionHead?: string;
   plain: boolean;
 }
 
@@ -95,6 +96,7 @@ async function run(generator: Spec, ctx: GenContext): Promise<unknown[]> {
             currentProcess: "zsh",
             sshPrefix: "",
             environmentVariables: process.env,
+            optionHead: ctx.optionHead,
             searchTerm: ctx.prefix,
             isDangerous: false,
           }),
@@ -141,7 +143,7 @@ function keyOf(generator: Spec, ctx: GenContext): string {
       : generator.trigger
         ? ctx.prefix.slice(0, ctx.prefix.lastIndexOf(typeof generator.trigger === "string" ? generator.trigger : "/") + 1)
         : "";
-  return [id, ctx.cwd, ctx.plain, scope, ...ctx.tokens.slice(0, -1)].join("\0");
+  return [id, ctx.cwd, ctx.plain, ctx.optionHead ?? "", scope, ...ctx.tokens.slice(0, -1)].join("\0");
 }
 
 export function queryHead(generator: Spec, prefix: string): string {
