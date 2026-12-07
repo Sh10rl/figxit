@@ -80,7 +80,7 @@ test("doctor says which user spec it skips and why", () => {
   }
 });
 
-test("Extras keeps the generated command count in carapace help and the version in the row", () => {
+test("carapace help distinguishes estimated coverage from the installed command count", () => {
   const work = mkdtempSync(join(tmpdir(), "figxit-extra-help-"));
   try {
     const home = join(work, "carapace");
@@ -91,16 +91,20 @@ test("Extras keeps the generated command count in carapace help and the version 
       return JSON.parse(r.stdout.toString()).find((item: { name: string }) => item.name === "carapace");
     };
     const missing = row();
-    expect(missing.info).toContain("subcommand and option completions");
+    const usage = "Figxit uses carapace when its built-in suggestions are incomplete.";
+    expect(missing.info).toBe(`${usage} It offers completions for about 1,000 commands.`);
     expect(missing.note).toBeUndefined();
     mkdirSync(join(home, "bin"), { recursive: true });
     writeFileSync(join(home, "bin/carapace"), "", { mode: 0o755 });
-    for (const [commands, coverage] of [[0, "No generated completions recorded"], [1, "1 command."], [1005, "1,005 commands."]] as const) {
+    for (const [commands, count] of [[undefined, null], [0, null], [1, "1 command"], [1005, "1,005 commands"]] as const) {
       writeFileSync(join(home, "state.json"), JSON.stringify({ version: "1.8.6", commands }));
       const ready = row();
       expect(ready.note).toBe("v1.8.6");
-      expect(ready.info).toContain(coverage);
-      expect(ready.info.match(/[.!?](?:\s|$)/g)?.length).toBeLessThanOrEqual(2);
+      expect(ready.info).toBe(`${usage} ${count ? `This installation covers ${count}.` : "This installation has no recorded command count."}`);
+      const r = Bun.spawnSync([process.execPath, cli, "doctor", "--app", "--json"], { env });
+      expect(r.exitCode).toBe(0);
+      const checks: { name: string; detail: string }[] = JSON.parse(r.stdout.toString());
+      expect(checks.find((item) => item.name === "carapace")?.detail).toContain(count ? `Generated completions for ${count}.` : "No generated completions recorded.");
     }
   } finally {
     rmSync(work, { recursive: true, force: true });

@@ -394,7 +394,6 @@ async function complete(
         }
       }
     }
-    const held = exact?.hold === true;
 
     let items: Candidate[] = [];
     let prefixed = false;
@@ -430,11 +429,10 @@ async function complete(
         if (typo >= best * 0.9) items.push({ ...candidate, score: candidate.score * typo, pick: false, likely: false });
       }
     }
-    const dots = DOTS.test(prefix);
-    if (items.length === 0 && (!exact || held || here || dots)) return null;
+    if (items.length === 0) return null;
 
     items.sort((a, b) => b.score - a.score || a.label.localeCompare(b.label));
-    if (exact && !held && !dots) items.unshift({ label: prefix, detail: "Run", score: 0, icon: "sf:return", tint: "3A3A3C", run: true });
+    if (exact && !exact.hold && !DOTS.test(prefix)) items.unshift({ label: prefix, detail: "Run", score: 0, icon: "sf:return", tint: "3A3A3C", run: true });
     return { items: items.slice(0, MAX_ITEMS), remove: cursor - parsed.tokenStart, tokenStart: parsed.tokenStart };
   };
 

@@ -208,7 +208,9 @@ Until you download one, typing `aws ` (or `az `, `gcloud `) shows a row to downl
 
 ### carapace completions
 
-The Fig specs stopped updating in May 2025. [carapace](https://carapace.sh) supplies newer completions. The setup window offers it once. In Settings > Extra completions, hover over the info icon beside carapace for its coverage.
+The Fig specs stopped updating in May 2025. [carapace](https://carapace.sh) supplies newer completions. In Settings > Extra completions, hover over the info icon beside carapace to see when Figxit uses it and how many commands it covers. Before installation, the count is an estimate. `figxit doctor` reports the installed count.
+
+The tooltip uses the **Popup theme** setting. With **System** selected, it follows your Mac’s appearance.
 
 ```bash
 figxit extras add carapace     # download carapace (20 MB) and write its completions

@@ -391,18 +391,8 @@ enum Panel {
         name.font = .systemFont(ofSize: 13, weight: .semibold)
         let heading = NSStackView(views: [name])
         heading.spacing = 6
-        heading.alignment = .firstBaseline
-        if let info, let image = NSImage(systemSymbolName: "info.circle", accessibilityDescription: "About \(title)") {
-            let hint = NSImageView(image: image)
-            hint.symbolConfiguration = .init(pointSize: 12, weight: .regular)
-            hint.contentTintColor = .secondaryLabelColor
-            hint.toolTip = info
-            hint.setAccessibilityElement(true)
-            hint.setAccessibilityLabel("About \(title)")
-            hint.setAccessibilityHelp(info)
-            hint.setContentCompressionResistancePriority(.required, for: .horizontal)
-            heading.addArrangedSubview(hint)
-        }
+        heading.alignment = .centerY
+        if let info { heading.addArrangedSubview(InfoIcon(title: title, explanation: info)) }
         if let tag = tag {
             let label = NSTextField(labelWithString: tag)
             label.font = .systemFont(ofSize: 11)

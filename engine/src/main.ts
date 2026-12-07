@@ -321,10 +321,8 @@ function megabytes(bytes: number): string {
   return `${(bytes / 1e6).toFixed(1)} MB`;
 }
 
-function carapaceCoverage(commands: number): string {
-  return commands > 0
-    ? `Generated completions for ${commands.toLocaleString("en-US")} ${commands === 1 ? "command" : "commands"}`
-    : "No generated completions recorded";
+function commandCount(commands: number): string {
+  return `${commands.toLocaleString("en-US")} ${commands === 1 ? "command" : "commands"}`;
 }
 
 async function extrasCommand(args: string[]): Promise<number> {
@@ -343,7 +341,9 @@ async function extrasCommand(args: string[]): Promise<number> {
     return error ? 1 : 0;
   }
   const carapace = carapaceStatus();
-  const description = "Carapace provides subcommand and option completions for command-line tools.";
+  const coverage = !carapace.installed ? "It offers completions for about 1,000 commands."
+    : carapace.commands > 0 ? `This installation covers ${commandCount(carapace.commands)}.`
+    : "This installation has no recorded command count.";
   const list: { name: string; title: string; state: string; bytes: number; size: number; note?: string; info?: string }[] = [
     ...extras(),
     {
@@ -353,7 +353,7 @@ async function extrasCommand(args: string[]): Promise<number> {
       bytes: carapace.bytes,
       size: carapace.size,
       note: carapace.installed && carapace.version ? `v${carapace.version}` : undefined,
-      info: carapace.installed ? `${description} ${carapaceCoverage(carapace.commands)}.` : description,
+      info: `Figxit uses carapace when its built-in suggestions are incomplete. ${coverage}`,
     },
   ];
   if (action === "--json") {
@@ -372,7 +372,8 @@ async function extrasCommand(args: string[]): Promise<number> {
 
 function carapaceCheck(): [boolean | null, string, string] {
   const { installed, version, commands } = carapaceStatus();
-  return [installed, "carapace", installed ? `${version ? `v${version} · ` : ""}${carapaceCoverage(commands)}. Installed in ${carapaceHome()}` : "optional, figxit extras add carapace"];
+  const coverage = commands > 0 ? `Generated completions for ${commandCount(commands)}` : "No generated completions recorded";
+  return [installed, "carapace", installed ? `${version ? `v${version} · ` : ""}${coverage}. Installed in ${carapaceHome()}` : "optional, figxit extras add carapace"];
 }
 
 async function carapaceCommand(args: string[]): Promise<number> {

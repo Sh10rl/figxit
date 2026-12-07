@@ -273,7 +273,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return try? encoder.encode(StatusReply(ok: true, error: nil, placement: nil))
         case "accessibility", "request-accessibility":
             let trusted = AXIsProcessTrusted()
-            if !trusted && request.cmd == "request-accessibility" {
+            if request.cmd == "request-accessibility" && !trusted {
                 DispatchQueue.main.async { Access.request() }
             }
             return try? encoder.encode(["axTrusted": trusted])

@@ -55,7 +55,7 @@ describe("daemon", () => {
   let gates: Bun.Server<undefined>;
   const pending = new Map<string, (values: string[]) => void>();
   const settled = new Set<string>();
-  const cases = ["wait", "empty", "esc", "dismiss", "execute", "hidden", "replace", "switch", "disconnect"];
+  const cases = ["wait", "empty", "exact", "esc", "dismiss", "execute", "hidden", "replace", "switch", "disconnect"];
 
   async function connectShell() {
     const receive = lines((reply) => {
@@ -94,7 +94,7 @@ describe("daemon", () => {
     mkdirSync(join(work, "user-specs"));
     writeFileSync(join(work, "user-specs/slow-tool.js"), `
       export default { name: "slow-tool", subcommands: ${JSON.stringify(cases)}.map(name => ({
-        name, args: { generators: { custom: async () => {
+        name, args: { suggestions: name === "exact" ? ["db-backup"] : [], generators: { custom: async () => {
           const url = "http://127.0.0.1:${gates.port}/" + name;
           const values = await (await fetch(url)).json();
           // Signal on the next turn, after the generator result reaches the daemon.
@@ -243,9 +243,9 @@ describe("daemon", () => {
     expect(await accept()).toBe(line("A", -1, ""));
   }, 20000);
 
-  async function slow(name: string, peer = shell) {
+  async function slow(name: string, peer = shell, prefix = "") {
     expect((await show(type("make dep", undefined, peer)))?.items[0]?.label).toBe("deploy");
-    const from = edit(`slow-tool ${name} `, undefined, peer);
+    const from = edit(`slow-tool ${name} ${prefix}`, undefined, peer);
     const release = await until(() => pending.get(name));
     expect(release).toBeDefined();
     return {
@@ -270,6 +270,14 @@ describe("daemon", () => {
   test("an empty result closes the old popup", async () => {
     const { from, finish } = await slow("empty");
     await finish([]);
+    expect(await until(() => shown.slice(from).find((m) => m.cmd === "hide"))).toBeDefined();
+    expect(await accept()).toBe(line("A", -1, ""));
+  });
+
+  test("a generated exact match closes the provisional popup when no longer match remains", async () => {
+    const { from, finish } = await slow("exact", shell, "backup");
+    expect((await show(from))?.items.map((item: { label: string }) => item.label)).toEqual(["db-backup"]);
+    await finish(["backup"]);
     expect(await until(() => shown.slice(from).find((m) => m.cmd === "hide"))).toBeDefined();
     expect(await accept()).toBe(line("A", -1, ""));
   });

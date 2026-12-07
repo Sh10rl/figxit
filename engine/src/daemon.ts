@@ -254,25 +254,22 @@ async function edit(s: Session, cursor: number, cwd: string, buffer: string) {
   const result = await suggest(buffer, cursor, cwd, history, Date.now(), aliasesFor(s.aliases));
   if (seq !== s.seq) return;
   const row = downloadRow(s, buffer, cursor);
-  if (row) result.now = withRow(result.now, row, cursor);
-  if (!result.now && !result.more) return hide(s);
+  const first = withRow(result.now, row, cursor);
+  if (!first && !result.more) return hide(s);
 
-  if (result.now) {
-    present(s, result.now, false, buffer, cursor);
-    if (!(await anchor(s, seq, result.now, cwd, buffer))) return;
+  if (first) {
+    present(s, first, false, buffer, cursor);
+    if (!(await anchor(s, seq, first, cwd, buffer))) return;
     render(s);
   }
 
   if (!result.more) return;
   const full = withRow(await result.more, row, cursor);
   if (seq !== s.seq) return;
-  if (!full) {
-    if (!result.now) hide(s);
-    return;
-  }
+  if (!full) return hide(s);
   const held = s.navigated ? s.items[s.selected]?.label : undefined;
   if (held !== undefined && !full.items.some((item) => item.label === held)) return;
-  present(s, full, result.now !== null, buffer, cursor);
+  present(s, full, first !== null, buffer, cursor);
   if (!(await anchor(s, seq, full, cwd, buffer))) return;
   render(s);
 }

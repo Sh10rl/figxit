@@ -112,10 +112,15 @@ struct ListMetrics {
 
 enum PopupTheme: String, CaseIterable {
     case system, light, dark
+    static let didChange = Notification.Name("FigxitPopupThemeDidChange")
 
     static var current: PopupTheme {
         get { UserDefaults.standard.string(forKey: "theme").flatMap(PopupTheme.init(rawValue:)) ?? .system }
-        set { UserDefaults.standard.set(newValue.rawValue, forKey: "theme") }
+        set {
+            guard newValue != current else { return }
+            UserDefaults.standard.set(newValue.rawValue, forKey: "theme")
+            NotificationCenter.default.post(name: didChange, object: nil)
+        }
     }
 
     var title: String { rawValue.prefix(1).uppercased() + rawValue.dropFirst() }

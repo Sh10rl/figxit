@@ -347,9 +347,9 @@ describe("files in a folder", () => {
     expect((await rows("view R\u00e9", cwd)).map((label) => label.normalize("NFC")).sort()).toEqual(["R\u00e9ponse.md", "R\u00e9sum\u00e9.md"]);
   });
 
-  test("a name typed composed has Run first when it is stored decomposed", async () => {
+  test("a composed spelling of a fully typed decomposed filename needs no completion", async () => {
     const cwd = folder(["U\u0308bersicht.md", "\u00dcbersicht neu.md"]);
-    expect(await rows("view \u00dcbersicht.md", cwd)).toEqual(["run \u00dcbersicht.md"]);
+    expect(await rows("view \u00dcbersicht.md", cwd)).toEqual([]);
   });
 });
 
@@ -540,6 +540,7 @@ describe("project targets", () => {
     const cwd = project({ Makefile: "build:\ndev:\n" });
     const first = (await suggest("make ", 5, cwd, historyOf([]), NOW))!;
     expect(first.items.map((i) => i.label)).toEqual(["build", "dev"]);
+    expect(await suggest("make build", 10, cwd, historyOf([]), NOW)).toBeNull();
     expect(await suggest("make build ", 11, cwd, historyOf([]), NOW)).toBeNull();
     const flagged = (await suggest("make -j4 ", 9, cwd, historyOf([]), NOW))!;
     expect(flagged.items.map((i) => i.label)).toEqual(["build", "dev"]);
@@ -593,8 +594,7 @@ describe("commands", () => {
     expect(result?.items[1]?.insert).toBe(" build ");
     expect(result?.remove).toBe(0);
     expect(result?.lead).toBe(1);
-    const files = await suggest("peek", 4, cwd, historyOf([]), NOW);
-    expect(files?.items.map((i) => [i.label, i.run === true])).toEqual([["peek", true]]);
+    expect(await suggest("peek", 4, cwd, historyOf([]), NOW)).toBeNull();
   });
 
   test("hidden files appear after a dot and one more letter, and a bare dot shows nothing", async () => {
@@ -630,8 +630,7 @@ describe("commands", () => {
     expect(partial?.items.every((i) => i.pick && !i.run)).toBe(true);
     const complete = await suggest("box ps", 6, "/", historyOf([]), NOW);
     expect(complete?.items.map((i) => [i.label, i.run === true])).toEqual([["ps", true], ["psql", false]]);
-    const alias = await suggest("box cps", 7, "/", historyOf([]), NOW);
-    expect(alias?.items.map((i) => [i.label, i.run === true])).toEqual([["cps", true]]);
+    expect(await suggest("box cps", 7, "/", historyOf([]), NOW)).toBeNull();
     expect(await suggest("box exec", 8, "/", historyOf([]), NOW)).toBeNull();
     expect(await suggest("box prune", 9, "/", historyOf([]), NOW)).toBeNull();
   });
@@ -1235,6 +1234,11 @@ describe("specs", () => {
     expect((await labels("tool run --e"))[0]).toBe("--env");
   });
 
+  test("a fully typed flag with no longer match closes the list", async () => {
+    expect(await labels("tool run -v --wat")).toEqual(["--watch"]);
+    expect(await labels("tool run -v --watch")).toEqual([]);
+  });
+
   test("used options are hidden unless they repeat", async () => {
     const after = await labels("tool run --watch -v -");
     expect(after).not.toContain("--watch");
@@ -1299,6 +1303,16 @@ describe("specs", () => {
     const result = (await suggest("tool run sub", 12, cwd, historyOf([]), NOW))!;
     expect(result.remove).toBe(3);
     expect(result.items[2]!.insert).toBe("sub/deep/");
+  });
+
+  test("an exact value waits for a longer generated alternative without showing Run alone", async () => {
+    registerSpec("channel", {
+      name: "channel",
+      args: { suggestions: ["beta"], generators: { custom: async () => ["beta-next"] } },
+    });
+    const result = await suggestAsync("channel beta", 12, "/", historyOf([]), NOW);
+    expect(result.now).toBeNull();
+    expect((await result.more)?.items.map((i) => [i.label, !!i.run])).toEqual([["beta", true], ["beta-next", false]]);
   });
 
   test("values from a command arrive after the first rows, and the command runs once", async () => {

@@ -143,12 +143,14 @@ try {
   await keys("Enter");
   check("Enter ignores the manually selected target and runs make de", /target [`']de'/.test(screen()), screen());
 
-  await keys("make build");
-  check("a complete target shows a run row first", lastShow()?.items[0]?.label === "build" && lastShow()?.items[0]?.icon === "sf:return", lastShow()?.items);
-  await keys("C-u");
-
-  await keys("make build ");
-  check("no second list after a target", messages.at(-1)?.cmd === "hide", messages.slice(-3));
+  await keys("make bu");
+  check("the unfinished target offers build", messages.at(-1)?.cmd === "show" && lastShow()?.items[0]?.label === "build", messages.slice(-2));
+  const finishing = messages.length;
+  await keys("ild");
+  check("finishing the only matching target closes the popup", messages.slice(finishing).at(-1)?.cmd === "hide", messages.slice(finishing));
+  const finished = messages.length;
+  await keys("Space");
+  check("no second list after a target", !messages.slice(finished).some((m) => m.cmd === "show"), messages.slice(finished));
   await keys("C-u");
 
   await keys("echo 🎉 && make dep");
@@ -224,16 +226,16 @@ try {
     check("Up falls back to history when hidden", /> +echo hi$/.test(screen()), screen());
     await keys("C-u");
 
-    await keys("make dev");
+    await keys("make dep");
     await keys("Enter");
     const recalled = messages.length;
     await keys("Up");
-    check("a line from history opens no popup", /> +make dev$/.test(screen()) && !messages.slice(recalled).some((m) => m.cmd === "show"), messages.slice(recalled));
+    check("a line from history opens no popup", /> +make dep$/.test(screen()) && !messages.slice(recalled).some((m) => m.cmd === "show"), messages.slice(recalled));
     await keys("Up");
     check("a second Up goes further back in history", /> +echo hi$/.test(screen()), screen());
     await keys("C-u");
-    await keys("make dev");
-    check("typing opens the popup again after a recall", lastShow()?.items[0]?.label === "dev" && messages.at(-1)?.cmd === "show", messages.slice(-2));
+    await keys("make dep");
+    check("typing opens the popup again after a recall", lastShow()?.items[0]?.label === "deploy" && messages.at(-1)?.cmd === "show", messages.slice(-2));
     await keys("C-u");
   }
 
