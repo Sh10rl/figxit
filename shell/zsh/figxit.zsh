@@ -24,7 +24,6 @@ typeset -gi _figxit_visible=0 _figxit_retry=0 _figxit_depth=0 _figxit_reports=1 
 typeset -gA _figxit_orig _figxit_base
 typeset -gA _figxit_keys=(
   '"^I"' figxit-tab
-  '"^M"' figxit-enter
   '"^[[A"' figxit-up
   '"^[OA"' figxit-up
   '"^[[B"' figxit-down
@@ -43,7 +42,6 @@ zle -N _figxit_recv
 zle -N figxit-tab
 zle -N figxit-report
 zle -N figxit-report-end
-zle -N figxit-enter
 zle -N figxit-up
 zle -N figxit-down
 zle -N figxit-esc

@@ -140,6 +140,33 @@ describe("daemon", () => {
     return until(() => replies.slice(from).find((reply) => reply.startsWith(`A${SEP}`)));
   }
 
+  test("Tab inserts a suffix pattern, then a target folder completes", async () => {
+    const dir = join(cwd, "receipts");
+    mkdirSync(dir);
+    for (const name of ["1.jpg", "2.jpg", "3.jpg"]) writeFileSync(join(dir, name), "");
+    for (const name of ["发票", "支付记录"]) mkdirSync(join(dir, name));
+    const word = "receipts/*";
+    expect((await show(type(`mv ${word}`)))?.items.map((i: { label: string }) => i.label)).toEqual(["receipts/*.jpg"]);
+    expect(await accept()).toBe(line("A", word.length, "receipts/*.jpg "));
+    expect((await show(type("mv receipts/*.jpg ")))?.items.map((i: { label: string }) => i.label)).toContain("receipts/");
+    expect((await show(type("mv receipts/*.jpg receipts/发")))?.items[0]?.label).toBe("receipts/发票/");
+    expect(await accept()).toBe(line("A", "receipts/发".length, "receipts/发票/"));
+  });
+
+  test("only Tab can accept a highlighted mv destination, even after navigating", async () => {
+    for (const name of ["invoice-a.pdf", "invoice-b.pdf"]) writeFileSync(join(cwd, name), "");
+    const word = "./invoice-";
+    const popup = await show(type(`mv ~/photo.jpg ${word}`));
+    expect(popup?.items[popup.selected]?.label).toBe("./invoice-a.pdf");
+    for (const request of ["R", line("R", 1)]) {
+      const at = replies.length;
+      shell!.write(request + "\n");
+      expect(await until(() => replies.slice(at).find((r) => r.startsWith(`A${SEP}`)))).toBe(line("A", -1, ""));
+      if (request === "R") shell!.write(line("K", "down") + "\n");
+    }
+    expect(await accept()).toBe(line("A", word.length, "./invoice-b.pdf "));
+  });
+
   test("an emoji before the word: the popup completes the word and Tab replaces only the word", async () => {
     const message = await show(type("echo 🎉 && make dep"));
     expect(message?.items.map((item: any) => item.label)).toEqual(["deploy"]);

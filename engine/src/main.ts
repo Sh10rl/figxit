@@ -3,7 +3,8 @@ import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { version } from "../package.json";
 import { carapaceStatus, installCarapace, removeCarapace, updateCarapace } from "./carapace";
-import { appPath, atuinDb, atuinPaths, bundlePath, carapaceHome, ENGINE_SOCK, fileProblem, HELPER_SOCK, specsDir, userAliasesFile, userSpecsDir } from "./paths";
+import { atuinDb } from "./history";
+import { appPath, atuinPaths, bundlePath, carapaceHome, ENGINE_SOCK, fileProblem, HELPER_SOCK, specsDir, userAliasesFile, userSpecsDir } from "./paths";
 
 const HELP = `figxit ${version}
 
@@ -37,7 +38,7 @@ async function accessibility(): Promise<boolean | null> {
       unix: HELPER_SOCK,
       socket: {
         open(socket) {
-          socket.write('{"cmd":"probe"}\n');
+          socket.write('{"cmd":"accessibility"}\n');
         },
         data(socket, chunk) {
           reply += chunk.toString();
@@ -45,7 +46,8 @@ async function accessibility(): Promise<boolean | null> {
           clearTimeout(timer);
           socket.end();
           try {
-            resolve(Boolean(JSON.parse(reply).axTrusted));
+            const trusted = JSON.parse(reply).axTrusted;
+            resolve(typeof trusted === "boolean" ? trusted : null);
           } catch {
             resolve(null);
           }
@@ -270,21 +272,26 @@ async function doctor(fromApp: boolean, json: boolean): Promise<number> {
       specCount = (await import(join(specs, "index.js"))).default.length;
     } catch {}
   }
+  const engineRunning = await reachable(ENGINE_SOCK);
   let shells = 0;
-  try {
-    if (await reachable(ENGINE_SOCK)) shells = Number(readFileSync(join(dirname(ENGINE_SOCK), "shells"), "utf8")) || 0;
-  } catch {}
+  let reportedHistory: string | undefined;
+  if (engineRunning) {
+    const state = dirname(ENGINE_SOCK);
+    try { shells = Number(readFileSync(join(state, "shells"), "utf8")) || 0; } catch {}
+    try { reportedHistory = readFileSync(join(state, "history"), "utf8").replace(/\n$/, ""); } catch {}
+  }
   const login = SHELLS[loginShell()]!;
-  const atuin = atuinDb();
-  const looked = atuinPaths().map((path) => path.replace(homedir(), "~")).join(", ");
+  const atuin = reportedHistory === undefined ? atuinDb() : reportedHistory || null;
+  const historyDetail = atuin ?? (reportedHistory === "" ? "no readable history database reported by the running engine"
+    : `no readable history database in ${atuinPaths().map((path) => path.replace(homedir(), "~")).join(", ")}`);
   const checks: [boolean | null, string, string][] = [
     [app !== null, "app bundle", app ?? "not found"],
     [await reachable(HELPER_SOCK), "popup helper", HELPER_SOCK],
-    [await reachable(ENGINE_SOCK), "engine", ENGINE_SOCK],
+    [engineRunning, "engine", ENGINE_SOCK],
     [specCount > 0, "completion specs", specs ? `${specCount} in ${specs}` : "not found"],
     carapaceCheck(),
     ...userFileRows(),
-    [atuin !== null, "atuin history", atuin ?? `not found in ${looked}, ranking is off`],
+    [atuin !== null, "atuin history", historyDetail],
     [shells > 0, "shells connected", shells > 0 ? String(shells) : `none, run ${login.reload} in each open terminal`],
   ];
   const shell: [boolean, string, string][] = [
@@ -314,6 +321,12 @@ function megabytes(bytes: number): string {
   return `${(bytes / 1e6).toFixed(1)} MB`;
 }
 
+function carapaceCoverage(commands: number): string {
+  return commands > 0
+    ? `Generated completions for ${commands.toLocaleString("en-US")} ${commands === 1 ? "command" : "commands"}`
+    : "No generated completions recorded";
+}
+
 async function extrasCommand(args: string[]): Promise<number> {
   const { addExtra, extras, removeExtra } = await import("./extras");
   const [action, name] = args;
@@ -330,7 +343,8 @@ async function extrasCommand(args: string[]): Promise<number> {
     return error ? 1 : 0;
   }
   const carapace = carapaceStatus();
-  const list: { name: string; title: string; state: string; bytes: number; size: number; note?: string }[] = [
+  const description = "Carapace provides subcommand and option completions for command-line tools.";
+  const list: { name: string; title: string; state: string; bytes: number; size: number; note?: string; info?: string }[] = [
     ...extras(),
     {
       name: "carapace",
@@ -338,16 +352,15 @@ async function extrasCommand(args: string[]): Promise<number> {
       state: !carapace.installed ? "missing" : carapace.latest && carapace.latest !== carapace.version ? "outdated" : "installed",
       bytes: carapace.bytes,
       size: carapace.size,
-      note: carapace.installed
-        ? `${carapace.version}, ${carapace.commands} tools kept current`
-        : "Current completions for 1000 tools",
+      note: carapace.installed && carapace.version ? `v${carapace.version}` : undefined,
+      info: carapace.installed ? `${description} ${carapaceCoverage(carapace.commands)}.` : description,
     },
   ];
   if (action === "--json") {
     const { brandIcon } = await import("./brands");
     const fallback = (name: string) =>
       name === "carapace" ? { icon: "sf:arrow.triangle.2.circlepath", tint: "8E44AD" } : { icon: "sf:cloud.fill", tint: name === "az" ? "0078D4" : "FF9900" };
-    const rows = list.map(({ name, title, state, bytes, size, note }) => ({ name, title, state, bytes, size, note, ...(brandIcon(name) ?? fallback(name)) }));
+    const rows = list.map(({ name, title, state, bytes, size, note, info }) => ({ name, title, state, bytes, size, note, info, ...(brandIcon(name) ?? fallback(name)) }));
     console.log(JSON.stringify(rows));
     return 0;
   }
@@ -359,7 +372,7 @@ async function extrasCommand(args: string[]): Promise<number> {
 
 function carapaceCheck(): [boolean | null, string, string] {
   const { installed, version, commands } = carapaceStatus();
-  return [installed, "carapace", installed ? `${version}, ${commands} tools, in ${carapaceHome()}` : "optional, figxit extras add carapace"];
+  return [installed, "carapace", installed ? `${version ? `v${version} · ` : ""}${carapaceCoverage(commands)}. Installed in ${carapaceHome()}` : "optional, figxit extras add carapace"];
 }
 
 async function carapaceCommand(args: string[]): Promise<number> {

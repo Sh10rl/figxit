@@ -23,7 +23,9 @@ function _figxit_hook
     _figxit_send "E$_figxit_sep$_figxit_cursor$_figxit_sep$PWD$_figxit_sep"(string replace -a \n \x1e -- $_figxit_buffer)"$_figxit_sep$COLUMNS $LINES"
     switch "$key"
         case enter
-            _figxit_enter enter
+            _figxit_replay enter
+        case ctrl-j
+            _figxit_replay ctrl-j enter
         case tab
             _figxit_tab tab
         case backspace

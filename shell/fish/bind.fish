@@ -1,9 +1,10 @@
 function _figxit_bind
-    set -l keys tab ctrl-i enter ctrl-j ctrl-m up down escape
-    set -l handlers tab tab enter enter enter 'move up' 'move down' esc
+    set -l keys tab ctrl-i up down escape
+    set -l handlers tab tab 'move up' 'move down' esc
     for line in (bind --preset) (bind --user)
         set -l part (string match -r -- '^bind (?:--preset |--user )?(\S+) (.+)$' $line); or continue
         set -l key $part[2]
+        contains -- $key enter ctrl-j ctrl-m; and continue
         set -l rest $part[3]
         string match -q -- '-*' $key; and continue
         string match -q -- '*_figxit_*' $rest; and continue

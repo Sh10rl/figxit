@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Socket } from "bun";
 import { herdrGrid, parseShell, placeInPane, termPad, tmuxGrid, tmuxOrigin, tmuxQuery, type Grid, type HerdrTarget, type Origin, type TmuxTarget } from "./geometry";
@@ -10,7 +10,6 @@ import { aliasesFor, shellAliases, sweepAliases } from "./aliases";
 import { ENGINE_SOCK, SHELL_ALIASES } from "./paths";
 import type { Candidate } from "./sources";
 import { suggest, type Suggestion } from "./suggest";
-import { CAUTION } from "./verbs";
 
 const SOCK = ENGINE_SOCK;
 const SEP = "\x1f";
@@ -19,9 +18,9 @@ const SETTLE_MS = 12;
 const FOCUS_MS = 250;
 const CURSOR_MS = 500;
 const ORIGIN_MS = 1000;
-const ENTER_INSERTS = join(dirname(SOCK), "enter-inserts");
 const FOCUS_FORMAT = "#{window_active} #{pane_active} #{pane_in_mode}";
 const PROMPTS = join(dirname(SOCK), "extra-prompts");
+const HISTORY = join(dirname(SOCK), "history");
 const PROMPT_LIMIT = 5;
 const DOWNLOAD = { icon: "sf:arrow.down.circle.fill", tint: "0A84FF" };
 
@@ -125,11 +124,13 @@ function startDownload(s: Session, name: string) {
   running.then(() => refresh(s));
 }
 
-function noteHistory() {
+function refreshHistory() {
+  history.refresh();
   if (history.source === historySource) return;
-  historySource = history.source;
   try {
-    writeFileSync(join(dirname(SOCK), "history"), `${history.source ?? ""}\n`);
+    writeFileSync(`${HISTORY}.tmp`, `${history.source ?? ""}\n`, { mode: 0o600 });
+    renameSync(`${HISTORY}.tmp`, HISTORY);
+    historySource = history.source;
   } catch {}
 }
 
@@ -310,9 +311,9 @@ function navigate(s: Session, direction: string) {
   else render(s);
 }
 
-function accept(s: Session, typedOnly: boolean, runs = false) {
+function accept(s: Session) {
   const item = s.visible && s.fresh ? s.items[s.selected] : undefined;
-  if (!item || (typedOnly && (item.run || !chosen(s, item)))) {
+  if (!item) {
     s.socket.write(`A${SEP}-1${SEP}\n`);
     return;
   }
@@ -326,8 +327,7 @@ function accept(s: Session, typedOnly: boolean, runs = false) {
     hide(s);
     return;
   }
-  const run = typedOnly && runs && item.tint !== CAUTION && !existsSync(ENTER_INSERTS);
-  s.socket.write(`A${SEP}${s.remove}${SEP}${item.insert ?? item.label + " "}${run ? `${SEP}1` : ""}\n`);
+  s.socket.write(`A${SEP}${s.remove}${SEP}${item.insert ?? item.label + " "}\n`);
   hide(s);
 }
 
@@ -354,8 +354,7 @@ function onLine(s: Session, line: string) {
       if (Number(f[1]) === s.seq) s.cursor?.(parseShell(f.slice(2), termPad(s.term)));
       break;
     case "L":
-      history.refresh();
-      noteHistory();
+      refreshHistory();
       s.anchorKey = null;
       s.line = "";
       s.prompted = null;
@@ -372,10 +371,11 @@ function onLine(s: Session, line: string) {
       navigate(s, f[1] ?? "down");
       break;
     case "A":
-      accept(s, false);
+      accept(s);
       break;
     case "R":
-      accept(s, true, f[1] === "1");
+      // A shell opened before the upgrade can still ask on Enter. Pass it back unchanged.
+      s.socket.write(`A${SEP}-1${SEP}\n`);
       break;
     case "X":
       s.anchorKey = null;
@@ -404,7 +404,8 @@ export async function daemon() {
   mkdirSync(SHELL_ALIASES, { recursive: true, mode: 0o700 });
   chmodSync(SHELL_ALIASES, 0o700);
   sweepAliases();
-  history.refresh(0);
+  rmSync(HISTORY, { force: true });
+  refreshHistory();
   count(0);
   helper.notify({ cmd: "hide" });
 
@@ -470,6 +471,7 @@ export async function daemon() {
   });
   chmodSync(SOCK, 0o600);
   setInterval(checkFocus, FOCUS_MS);
+  setInterval(refreshHistory, 10_000);
   updateExtras();
   // Checks at most once a day itself; the hourly tick only catches a daemon that stays up for days.
   updateCarapace();

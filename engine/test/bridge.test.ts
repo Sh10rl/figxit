@@ -66,6 +66,7 @@ describe("terminal reports", () => {
   test("splits typed bytes into text and the first control key", () => {
     expect(splitTyped("ake dev")).toEqual({ text: "ake dev", key: "" });
     expect(splitTyped("ls\rpwd")).toEqual({ text: "ls", key: "enter" });
+    expect(splitTyped("ls\npwd")).toEqual({ text: "ls", key: "ctrl-j" });
     expect(splitTyped("\x7f")).toEqual({ text: "", key: "backspace" });
     expect(splitTyped("a\x1b[D")).toEqual({ text: "a", key: "" });
   });
@@ -233,12 +234,19 @@ describe("fish bridge", () => {
     expect(tmux.shell.at(-1)).toBe(line("r", 1, "", ""));
   });
 
-  test("answers an accept request with the engine reply and the request id", () => {
+  test("answers a Tab accept request with the engine reply and the request id", () => {
     const { bridge, engine, shell } = rig({ locate: found(null) });
-    bridge.fromShell(line("a", 9, "R"));
-    expect(engine.at(-1)).toBe("R");
+    bridge.fromShell(line("a", 9, "A"));
+    expect(engine.at(-1)).toBe("A");
     bridge.fromEngine(line("A", 2, "build "));
     expect(shell.at(-1)).toBe(line("r", 9, 2, "build "));
+  });
+
+  test("an Enter request from an older fish session cannot accept a candidate", () => {
+    const { bridge, engine, shell } = rig({ locate: found(null) });
+    bridge.fromShell(line("a", 7, "R", 1));
+    expect(shell).toEqual([line("r", 7, -1, "")]);
+    expect(engine).toEqual([]);
   });
 
   test("refuses an accept request at once without an engine", () => {

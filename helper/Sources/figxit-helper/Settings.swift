@@ -11,6 +11,7 @@ private struct Extra: Decodable {
     let size: Int
     /// Shown before the size, like the version of carapace. The title stays a short name.
     let note: String?
+    let info: String?
     let icon: String
     let tint: String
 }
@@ -19,7 +20,6 @@ final class SettingsWindow: NSObject {
     var updater: SPUUpdater?
     var onMenuBarVisibilityChanged: ((Bool) -> Void)?
     private var window: NSWindow?
-    private let keys = NSStackView()
     private let extras = NSStackView()
     private var extrasCard: NSView?
     private var extraList: [Extra] = []
@@ -29,7 +29,6 @@ final class SettingsWindow: NSObject {
     private let permissions = NSStackView()
     private var timer: Timer?
     private var access: Bool?
-    private let enter = NSSwitch()
     private let compact = NSSwitch()
     private let look = NSStackView()
     private let theme = NSSegmentedControl(labels: PopupTheme.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
@@ -71,7 +70,6 @@ final class SettingsWindow: NSObject {
     private func reload() {
         menuBar.state = Install.showMenuBarIcon ? .on : .off
         zed.state = Caret.wanted ? .on : .off
-        enter.state = FileManager.default.fileExists(atPath: Install.enterInsertsFlag) ? .off : .on
         compact.state = ListMetrics.compactEnabled ? .on : .off
         theme.selectedSegment = PopupTheme.allCases.firstIndex(of: PopupTheme.current) ?? 0
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
@@ -111,21 +109,11 @@ final class SettingsWindow: NSObject {
         window.title = "Figxit Settings"
         window.isReleasedWhenClosed = false
 
-        for (toggle, action) in [(enter, #selector(toggleEnter)), (compact, #selector(toggleCompact)), (login, #selector(toggleLogin)), (updates, #selector(toggleUpdates)), (menuBar, #selector(toggleMenuBar)), (zed, #selector(toggleZed))] {
+        for (toggle, action) in [(compact, #selector(toggleCompact)), (login, #selector(toggleLogin)), (updates, #selector(toggleUpdates)), (menuBar, #selector(toggleMenuBar)), (zed, #selector(toggleZed))] {
             toggle.target = self
             toggle.action = action
         }
 
-        Panel.fill(keys, [
-            Panel.row(
-                icon: "sf:return",
-                tint: "3A3A3C",
-                title: "Enter runs the highlighted row",
-                tag: nil,
-                detail: "When off, Enter inserts the row and a second Enter runs the line.",
-                trailing: [enter]
-            ),
-        ])
         theme.target = self
         theme.action = #selector(changeTheme)
         Panel.fill(look, [
@@ -189,7 +177,7 @@ final class SettingsWindow: NSObject {
 
         let extrasCard = Panel.card("Extra completions", extras)
         self.extrasCard = extrasCard
-        let stack = NSStackView(views: [Panel.card("Keys", keys), Panel.card("Appearance", look), extrasCard, Panel.card("Permissions", permissions), Panel.card("Experimental", experimental), Panel.card("App", app)])
+        let stack = NSStackView(views: [Panel.card("Appearance", look), extrasCard, Panel.card("Permissions", permissions), Panel.card("Experimental", experimental), Panel.card("App", app)])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 16
@@ -279,7 +267,7 @@ final class SettingsWindow: NSObject {
                 }
                 trailing.append(button)
             }
-            return Panel.row(icon: extra.icon, tint: extra.tint, title: extra.title, tag: extra.title == extra.name ? nil : extra.name, detail: detail, trailing: trailing)
+            return Panel.row(icon: extra.icon, tint: extra.tint, title: extra.title, tag: extra.title == extra.name ? nil : extra.name, detail: detail, trailing: trailing, info: extra.info)
         }
         Panel.fill(extras, rows)
         extrasCard?.isHidden = rows.isEmpty
@@ -303,16 +291,6 @@ final class SettingsWindow: NSObject {
                 self.refreshExtras()
             }
         }
-    }
-
-    @objc private func toggleEnter() {
-        let path = Install.enterInsertsFlag
-        if enter.state == .on {
-            try? FileManager.default.removeItem(atPath: path)
-        } else {
-            FileManager.default.createFile(atPath: path, contents: nil)
-        }
-        reload()
     }
 
     @objc private func toggleZed() {

@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { figxit } from "../src/figxit/figxit";
+import { pinnedEnv } from "./env";
 
 const cli = join(import.meta.dir, "../src/main.ts");
 
@@ -74,6 +76,59 @@ test("doctor says which user spec it skips and why", () => {
       { level: "ok", name: "user aliases", detail: join(work, "aliases") },
     ]);
   } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("Extras keeps the generated command count in carapace help and the version in the row", () => {
+  const work = mkdtempSync(join(tmpdir(), "figxit-extra-help-"));
+  try {
+    const home = join(work, "carapace");
+    const env = { ...pinnedEnv(work), FIGXIT_CARAPACE_HOME: home, FIGXIT_CARAPACE_SPECS: join(work, "trees") };
+    const row = () => {
+      const r = Bun.spawnSync([process.execPath, cli, "extras", "--json"], { env });
+      expect(r.exitCode).toBe(0);
+      return JSON.parse(r.stdout.toString()).find((item: { name: string }) => item.name === "carapace");
+    };
+    const missing = row();
+    expect(missing.info).toContain("subcommand and option completions");
+    expect(missing.note).toBeUndefined();
+    mkdirSync(join(home, "bin"), { recursive: true });
+    writeFileSync(join(home, "bin/carapace"), "", { mode: 0o755 });
+    for (const [commands, coverage] of [[0, "No generated completions recorded"], [1, "1 command."], [1005, "1,005 commands."]] as const) {
+      writeFileSync(join(home, "state.json"), JSON.stringify({ version: "1.8.6", commands }));
+      const ready = row();
+      expect(ready.note).toBe("v1.8.6");
+      expect(ready.info).toContain(coverage);
+      expect(ready.info.match(/[.!?](?:\s|$)/g)?.length).toBeLessThanOrEqual(2);
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("doctor reports the running engine's Atuin database even when invoked with another configuration", async () => {
+  const work = mkdtempSync("/tmp/fx");
+  const path = join(work, "history.db");
+  const db = new Database(path, { create: true });
+  db.run("create table history(command text, cwd text, timestamp integer, exit integer, deleted_at integer)");
+  db.close();
+  const env = { ...pinnedEnv(work), FIGXIT_SOCK: join(work, "e.sock"), FIGXIT_HELPER_SOCK: join(work, "h.sock") };
+  const boot = `import { daemon } from ${JSON.stringify(join(import.meta.dir, "../src/daemon.ts"))}; await daemon(); console.log("ready")`;
+  const child = Bun.spawn([process.execPath, "-e", boot], {
+    env: { ...env, FIGXIT_ATUIN_DB: path }, stdout: "pipe", stderr: "inherit",
+  });
+  try {
+    const output = child.stdout.getReader();
+    expect(new TextDecoder().decode((await output.read()).value).trim()).toBe("ready");
+    output.releaseLock();
+    const r = Bun.spawnSync([process.execPath, cli, "doctor", "--app", "--json"], { env });
+    expect(r.exitCode).toBe(0);
+    const rows: { name: string; detail: string; level: string }[] = JSON.parse(r.stdout.toString());
+    expect(rows.find((item) => item.name === "atuin history")).toMatchObject({ detail: path, level: "ok" });
+  } finally {
+    child.kill();
+    await child.exited;
     rmSync(work, { recursive: true, force: true });
   }
 });

@@ -1129,14 +1129,14 @@ describe.skipIf(!bash)("bash reply reader", () => {
       "COLUMNS=120 LINES=35",
       '_figxit_send() { printf \'SENT %s\\n\' "${1//$_figxit_sep/|}"; }',
       body("shell/bash/cursor.bash", "_figxit_read"),
-      "_figxit_read",
+      '_figxit_read "$@"',
       'printf \'LEFT [%s]\\n\' "$REPLY"',
       "",
     ].join("\n"),
   );
 
-  function read(reply: string) {
-    return result(Bun.spawnSync([bash!, script], { env: pinnedEnv(work), stdin: Buffer.from(reply, "latin1"), stderr: "ignore" }).stdout.toString());
+  function read(reply: string, ...args: string[]) {
+    return result(Bun.spawnSync([bash!, script, ...args], { env: pinnedEnv(work), stdin: Buffer.from(reply, "latin1"), stderr: "ignore" }).stdout.toString());
   }
 
   test("reads past the R in the ReportCellSize reply", () => {
@@ -1149,6 +1149,10 @@ describe.skipIf(!bash)("bash reply reader", () => {
 
   test("keeps a typed R that comes before the cursor reply", () => {
     expect(read(`${ESC}[?62c${PLAIN}zR${ESC}[12;34R`)).toEqual({ sent: "c|12|34|120|35|20|8|600|960", left: "zR" });
+  });
+
+  test("draining a cursor query keeps the next line and its Enter", () => {
+    expect(read(`cd ./\r${ESC}[?62c${PLAIN}${ESC}[12;34R`, "drain")).toEqual({ sent: "c|12|34|120|35|20|8|600|960", left: "cd ./\r" });
   });
 
   test("sends no position without a cursor reply", () => {
@@ -1245,6 +1249,26 @@ describe.skipIf(!fish)("fish abbreviation list", () => {
 });
 
 describe.skipIf(!fish)("fish key bindings", () => {
+  test("a probed submission key replays the current fish binding, including a distinct Ctrl-J", () => {
+    const script = [
+      `source ${root}/shell/fish/keys.fish`,
+      `source ${root}/shell/fish/bind.fish`,
+      "set -g fish_bind_mode default",
+      "bind --preset enter 'echo preset'",
+      "bind enter 'echo user-enter'",
+      "bind ctrl-j 'echo user-ctrl-j'",
+      "_figxit_bind",
+      "_figxit_replay enter",
+      "_figxit_replay ctrl-j enter",
+      "bind enter 'echo new-enter'",
+      "bind --erase --user --preset ctrl-j",
+      "_figxit_replay ctrl-j enter",
+    ].join("\n");
+    const run = Bun.spawnSync([fish!, "--no-config", "-c", script], { env: pinnedEnv(work) });
+    expect(run.stderr.toString()).toBe("");
+    expect(run.stdout.toString()).toBe("user-enter\nuser-ctrl-j\nnew-enter\n");
+  });
+
   test("a preset key that fish can't read back doesn't replace the binding for typed letters", () => {
     const script = [
       "function bind",

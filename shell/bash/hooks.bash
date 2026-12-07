@@ -25,7 +25,7 @@ _figxit_prompt() {
     [[ -n $(trap -p PIPE) ]] && _figxit_trap=0
     if [[ $mode == vi ]]; then
       _figxit_bind vi-insert
-      _figxit_bind_command
+      _figxit_bind vi-command
     else
       _figxit_bind emacs
     fi

@@ -62,6 +62,7 @@ end
 
 function _figxit_visible
     test -n "$_figxit_pid" -a $_figxit_lost -eq 0; or return 1
+    commandline --paging-mode; and return 1
     set -l visible
     read visible <$_figxit_dir/state 2>/dev/null; or return 1
     test "$visible" = 1

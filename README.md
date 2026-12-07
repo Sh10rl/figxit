@@ -11,11 +11,11 @@ Free and open source. No account, no AI chat, no telemetry.
 ## Features
 
 - **Commands you run, with their icons**: type `p` for `python3`, `pnpm`, `psql`
-- **Subcommands and options** for 700+ tools: `git ch`, `docker run --`, kept current for 1000 tools with [carapace](#carapace-completions)
+- **Subcommands and options** for 700+ tools: `git ch`, `docker run --`. [carapace](#carapace-completions) adds newer completions for about 1,000 commands.
 - **Live values**: git branches, SSH hosts, files and folders
 - **Makefile targets and `package.json` scripts**, with their help text
 - **Ranked by your history** in the current folder, with [Atuin](https://atuin.sh)
-- **Red icons for production**: Enter inserts those rows without running them
+- **Red icons for production** targets, scripts, and hosts
 - **Your aliases**: `k get ` completes like `kubectl get `, and `git co ` like `git checkout `
 - **zoxide**: `z rack` lists the folders `z` would jump to
 - **zsh, bash, and fish**, in Ghostty, iTerm2, Terminal, Tern, tmux, and the terminals of VS Code, Cursor, Zed (experimental), and Herdr.app (experimental)
@@ -46,6 +46,12 @@ Figxit uses the open source Fig specs for 700+ tools. Type a command and a space
 </picture>
 
 Specs also fill in live values: git branches after `git checkout `, hosts after `ssh `, files and folders where a command takes a path. Your git and gh aliases work too: `git co ` completes like `git checkout `. So do your shell aliases and fish abbreviations: with `alias k=kubectl`, `k get ` completes like `kubectl get `. For a shell function or anything else your shell doesn't list as an alias, add a line like `k=kubectl` to `~/.config/figxit/aliases`. The file takes the lines `alias` prints, its lines win over your shell's aliases, and edits apply right away.
+
+For a command without a spec, typing an explicit path such as `shfmt ./` lists files and folders. `../`, `~/`, and absolute paths also work.
+
+File arguments can also reuse paths typed earlier on the same line. In `mv ./Figxit.app/ /tmp/Figxit.app.tmp && mv /tmp/Fig`, Tab can complete `/tmp/Figxit.app.tmp` before the first `mv` has run.
+
+For `mv ./*`, Figxit offers one pattern per file extension, such as `./*.jpg`. Tab inserts the highlighted pattern and a space without running `mv`. You can then choose the destination.
 
 The Fig specs stopped updating in May 2025, so newer options can be missing, like `cargo build --artifact-dir`. [carapace completions](#carapace-completions) fill them in.
 
@@ -85,7 +91,7 @@ A spec there replaces the whole spec of that command, from carapace and from Fig
 
 ### Ranking from your history
 
-With [Atuin](https://atuin.sh) installed, Figxit reads your history (read-only). Words you used in this folder, in this repository, or recently come first. Without Atuin, the list still works.
+With a readable [Atuin](https://atuin.sh) history database, Figxit ranks commands by where and how recently you used them. Setup shows **Connected** when the engine can read that database. If it shows **No database**, check Atuin's `db_path`; completions still work without history.
 
 ### zoxide
 
@@ -124,7 +130,7 @@ A row gets a red icon when:
 | The name has the word `prod` or `production` | `deploy:prod`, `api-prod`, `prod-db-1` |
 | A Makefile target has a tag in its help text | `release: ## [prod] Publish the app` |
 
-It applies to Makefile targets, `package.json` scripts, and live values like SSH hosts and Docker contexts. It does not apply to files, subcommands, options, or your history. Enter inserts a red row without running it.
+It applies to Makefile targets, `package.json` scripts, and live values like SSH hosts and Docker contexts. It does not apply to files, subcommands, options, or your history. The red icon is a visual warning; it does not change how the keys work.
 
 ### Icons from the name
 
@@ -164,13 +170,15 @@ To hide the menu bar icon, turn off **Show in menu bar** in Settings. Run `figxi
 | Key | What it does |
 |---|---|
 | Up, Down | Move through the list |
-| Tab | Insert the row |
-| Enter | Insert the row and run the line. Turn this off in Settings to only insert |
+| Tab | Insert the highlighted row |
+| Enter | Use your shell's usual Enter binding on the line as typed |
 | Esc | Close the list |
 
 When the list is closed, your keys work as before.
 
-When nothing matches what you typed, the list shows near misses, like `status` for `git stauts`. Enter still runs the line as you typed it. Tab inserts the row.
+For example, if you type `mv /path/source.jpg ./` and highlight `./existing.pdf` with Down, Enter submits `mv /path/source.jpg ./`. Only Tab inserts `./existing.pdf`.
+
+When nothing matches what you typed, the list shows near misses, like `status` for `git stauts`. Press Tab if you want the correction.
 
 After Esc, the shell waits to tell it apart from arrow keys: 400 ms in zsh, 500 ms in bash. Figxit sets this wait to 50 ms, unless you set your own `KEYTIMEOUT` (zsh) or `keyseq-timeout` (bash), or you have a key binding of two or more keys that starts with a letter, like `jk`.
 
@@ -196,11 +204,11 @@ figxit extras add aws     # download one
 figxit extras remove aws  # remove it
 ```
 
-Until you download one, typing `aws ` (or `az `, `gcloud `) shows a row to download it at the top of the list. Pick it with Tab, or with the arrow keys and Enter. It stops showing after five times if you don't pick it.
+Until you download one, typing `aws ` (or `az `, `gcloud `) shows a row to download it at the top of the list. Highlight the download row and press Tab to start the download. It stops showing after five times if you don't pick it.
 
 ### carapace completions
 
-The Fig specs stopped updating in May 2025. Figxit can keep completions current with [carapace](https://carapace.sh), which covers 1000 tools. The setup window offers it once, and it is in Settings > Extra completions:
+The Fig specs stopped updating in May 2025. [carapace](https://carapace.sh) supplies newer completions. The setup window offers it once. In Settings > Extra completions, hover over the info icon beside carapace for its coverage.
 
 ```bash
 figxit extras add carapace     # download carapace (20 MB) and write its completions
@@ -256,7 +264,7 @@ flowchart LR
     engine -- "text to insert" --> shell
 ```
 
-- **Shell script** (`shell/`): sends the line to the engine after each key, without waiting. It waits only when you press Tab or Enter with the list open.
+- **Shell script** (`shell/`): sends the line to the engine after each key, without waiting. It waits for the selected row only when you press Tab with the list open.
 - **Engine** (`engine/`): keeps the specs and your history in memory, builds the list, and ranks it. Values that need a command, like git branches, arrive a moment later, so the first rows are never slow.
 - **App** (`helper/`): a menu bar app that draws the list under the cursor without taking focus, and restarts the engine if it stops.
 

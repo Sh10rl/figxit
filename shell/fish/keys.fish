@@ -1,9 +1,9 @@
-function _figxit_accept
+function _figxit_accept_tab
     _figxit_visible; or return 1
     _figxit_state
     test "$_figxit_cursor$_figxit_sep$_figxit_buffer" = "$_figxit_last"; or return 1
     set _figxit_id (math $_figxit_id + 1)
-    _figxit_send "a$_figxit_sep$_figxit_id$_figxit_sep$argv[1]"
+    _figxit_send "a$_figxit_sep$_figxit_id$_figxit_sep"A
     _figxit_wait 4000; or return 1
     set -l count $_figxit_reply[2]
     set -l text $_figxit_reply[3]
@@ -30,18 +30,26 @@ function _figxit_pass
 end
 
 function _figxit_tab
-    if _figxit_accept A
+    if _figxit_accept_tab
         _figxit_hook
     else
         _figxit_pass $argv[1]
     end
 end
 
-function _figxit_enter
-    if _figxit_accept "R$_figxit_sep"1; and test "$_figxit_reply[4]" != 1
-        _figxit_hook
-    else
-        _figxit_pass $argv[1]
+# A plain-terminal probe may have read this key before fish did. Look up its
+# current binding, including user changes made since Figxit was loaded.
+function _figxit_replay
+    for key in $argv
+        set -l binding (bind --silent --user --preset -M $fish_bind_mode $key)[-1]
+        test -n "$binding"; or continue
+        eval (string replace 'bind ' 'set argv ' -- $binding)
+        argparse -s preset M/mode= m/sets-mode= -- $argv; or return
+        _figxit_run $argv[2..]
+        if set -q _flag_sets_mode
+            set -g fish_bind_mode $_flag_sets_mode
+        end
+        return
     end
 end
 

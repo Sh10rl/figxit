@@ -1,6 +1,6 @@
-import { Database } from "bun:sqlite";
-import { existsSync } from "node:fs";
-import { atuinDb } from "./paths";
+import { Database, type Statement } from "bun:sqlite";
+import { statSync } from "node:fs";
+import { atuinPaths } from "./paths";
 import { historySegments } from "./tokenize";
 
 export interface Entry {
@@ -18,6 +18,45 @@ export interface TokenStat {
 
 const DAY = 86_400_000;
 const MAX_COMMAND = 400;
+const READ_HISTORY = "select command, cwd, timestamp / 1000000 as ms, exit from history where deleted_at is null and timestamp >= (? + 1) * 1000000 order by timestamp";
+
+interface HistoryRow {
+  command: string;
+  cwd: string;
+  ms: number;
+  exit: number;
+}
+
+interface OpenHistory {
+  db: Database;
+  rows: Statement<HistoryRow, [number]>;
+  path: string;
+  dev: number;
+  ino: number;
+}
+
+function openHistory(paths: string[]): OpenHistory | null {
+  for (const path of paths) {
+    let db: Database | undefined;
+    try {
+      const file = statSync(path, { throwIfNoEntry: false });
+      if (!file?.isFile()) continue;
+      db = new Database(path, { readonly: true });
+      // Preparing the ranking query checks the schema without reading any commands.
+      const rows = db.query<HistoryRow, [number]>(READ_HISTORY);
+      return { db, rows, path, dev: file.dev, ino: file.ino };
+    } catch {
+      db?.close();
+    }
+  }
+  return null;
+}
+
+export function atuinDb(env?: Record<string, string | undefined>, home?: string): string | null {
+  const opened = openHistory(atuinPaths(env, home));
+  opened?.db.close();
+  return opened?.path ?? null;
+}
 
 export function exitWeight(exit: number): number {
   if (exit === 0 || exit === -1) return 1;
@@ -30,8 +69,8 @@ export class History {
   private byCommand = new Map<string, Entry[]>();
   private lastMs = 0;
   private lastRefresh = 0;
-  private db: Database | null = null;
-  source: string | null = null;
+  private opened: OpenHistory | null = null;
+  get source(): string | null { return this.opened?.path ?? null; }
 
   constructor(private path?: string) {}
 
@@ -47,29 +86,31 @@ export class History {
     }
   }
 
+  private disconnect() {
+    this.opened?.db.close();
+    this.opened = null;
+    this.entries.length = 0;
+    this.byCommand.clear();
+    this.lastMs = 0;
+  }
+
   refresh(minInterval = 2000) {
     const now = Date.now();
     if (now - this.lastRefresh < minInterval) return;
     this.lastRefresh = now;
     try {
-      if (!this.db) {
-        const path = this.path ?? atuinDb();
-        if (!path || !existsSync(path)) return;
-        this.db = new Database(path, { readonly: true });
-        this.source = path;
+      if (this.opened) {
+        const file = statSync(this.opened.path, { throwIfNoEntry: false });
+        if (file?.dev !== this.opened.dev || file.ino !== this.opened.ino) this.disconnect();
       }
-      const rows = this.db
-        .query(
-          "select command, cwd, timestamp / 1000000 as ms, exit from history where deleted_at is null and timestamp / 1000000 > ? order by timestamp",
-        )
-        .all(this.lastMs) as { command: string; cwd: string; ms: number; exit: number }[];
-      for (const row of rows) {
+      this.opened ??= openHistory(this.path ? [this.path] : atuinPaths());
+      if (!this.opened) return;
+      for (const row of this.opened.rows.all(this.lastMs)) {
         this.add(row.command, row.cwd, row.ms, row.exit);
         if (row.ms > this.lastMs) this.lastMs = row.ms;
       }
     } catch {
-      this.db = null;
-      this.source = null;
+      this.disconnect();
     }
   }
 

@@ -136,14 +136,12 @@ try {
   await keys("C-u");
   await keys("make dep");
   await keys("Enter");
-  check("Enter inserts the highlighted target and runs the line", /for [`']deploy'/.test(screen()), screen());
-  writeFileSync(join(work, "enter-inserts"), "");
-  await keys("make bu");
+  check("Enter runs make with the typed target dep", /target [`']dep'/.test(screen()), screen());
+  await keys("make de");
+  await keys("Down");
+  check("a target is selected before Enter", lastShow()?.selected === 1, lastShow());
   await keys("Enter");
-  check("with the setting off, Enter inserts the highlighted target and does not run", (screen().split("\n").at(-1) ?? "").includes("make build") && !/for [`']build'/.test(screen()), screen());
-  await keys("Enter");
-  check("a second Enter runs the line", /for [`']build'/.test(screen()), screen());
-  rmSync(join(work, "enter-inserts"));
+  check("Enter ignores the manually selected target and runs make de", /target [`']de'/.test(screen()), screen());
 
   await keys("make build");
   check("a complete target shows a run row first", lastShow()?.items[0]?.label === "build" && lastShow()?.items[0]?.icon === "sf:return", lastShow()?.items);
@@ -162,6 +160,7 @@ try {
   check("after an emoji, Tab replaces only the word", screen().includes("echo 🎉 && make deploy X"), screen());
   await keys("C-u");
 
+  await keys("C-l");
   await keys("echo 🎉 && make dep ");
   check("after an emoji, no list after a finished word", messages.at(-1)?.cmd === "hide", messages.slice(-2));
   await keys("Enter");

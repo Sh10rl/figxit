@@ -230,23 +230,71 @@ export function pathExists(path: string, cwd: string): boolean {
   }
 }
 
+/** Returns false if the directory couldn't be read or the scan budget was exhausted. */
+function scanEntries(dir: string, visit: (entry: Dirent) => void): boolean {
+  let entries: Dirent[];
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return false;
+  }
+  const stop = Date.now() + SCAN_MS;
+  for (let i = 0; i < entries.length; i++) {
+    if (i >= MAX_SCAN || (i >= MIN_SCAN && Date.now() > stop)) return false;
+    visit(entries[i]!);
+  }
+  return true;
+}
+
+export interface SuffixGlob {
+  head: string;       // Decoded directory and filename stem before the star.
+  suffix: string;     // Already typed, including the dot if present.
+  insertHead: string; // Shell spelling through the unquoted star.
+}
+
+export function suffixCandidates(glob: SuffixGlob, cwd: string, limit: number): Candidate[] {
+  const slash = glob.head.lastIndexOf("/") + 1;
+  const stem = glob.head.slice(slash);
+  const groups = new Map<string, { count: number; hasFile: boolean }>();
+  const all = scanEntries(absolute(glob.head.slice(0, slash), cwd), (entry) => {
+    const name = entry.name;
+    if (!name.startsWith(stem) || (name.startsWith(".") && !stem.startsWith("."))) return;
+    const dot = name.lastIndexOf(".");
+    if (dot <= 0 || dot < stem.length) return;
+    const suffix = name.slice(dot);
+    if (!suffix.startsWith(glob.suffix) || !/^\.[\p{L}\p{M}\p{N}_+-]+$/u.test(suffix)) return;
+    // A directory named *.jpg also matches the shell pattern. Don't offer directory-only suffixes.
+    const file = entry.isFile() || entry.isSymbolicLink();
+    const group = groups.get(suffix);
+    if (group) {
+      group.count++;
+      group.hasFile ||= file;
+    } else groups.set(suffix, { count: 1, hasFile: file });
+  });
+  const rows: Candidate[] = [];
+  for (const [suffix, { count, hasFile }] of [...groups].sort(([a, x], [b, y]) => y.count - x.count || a.localeCompare(b))) {
+    if (!hasFile) continue;
+    rows.push({
+      label: `${glob.head}*${suffix}`,
+      detail: `${count}${all ? "" : "+"} ${all && count === 1 ? "match" : "matches"}`,
+      insert: `${glob.insertHead}${suffix} `, score: count, pick: true, ...ICONS.file,
+    });
+    if (rows.length === limit) break;
+  }
+  return rows;
+}
+
 export function fileCandidates(prefix: string, cwd: string, foldersOnly: boolean, score: (label: string, prefix: string) => number): Candidate[] {
   const slash = prefix.lastIndexOf("/");
   const dirPart = prefix.slice(0, slash + 1);
   const base = prefix.slice(slash + 1);
   const dir = absolute(dirPart, cwd);
   const matches: [number, Dirent][] = [];
-  try {
-    const entries = readdirSync(dir, { withFileTypes: true }).slice(0, MAX_SCAN);
-    const stop = Date.now() + SCAN_MS;
-    for (let i = 0; i < entries.length; i++) {
-      if (i >= MIN_SCAN && Date.now() > stop) break;
-      const entry = entries[i]!;
-      if (entry.name.startsWith(".") && (!base.startsWith(".") || base.length < 2)) continue;
-      const match = score(entry.name, base);
-      if (match > 0) matches.push([match, entry]);
-    }
-  } catch {}
+  scanEntries(dir, (entry) => {
+    if (entry.name.startsWith(".") && (!base.startsWith(".") || base.length < 2)) return;
+    const match = score(entry.name, base);
+    if (match > 0) matches.push([match, entry]);
+  });
   const out: Candidate[] = [];
   for (const [, entry] of matches.sort((a, b) => b[0] - a[0])) {
     if (out.length >= MAX_FILES) break;

@@ -4,13 +4,14 @@ process.env.FIGXIT_CARAPACE_SPECS = "/nonexistent/figxit-carapace-specs";
 process.env.FIGXIT_USER_ALIASES = "/nonexistent/figxit-user-aliases";
 
 import { afterAll, describe, expect, spyOn, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir, userInfo } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { herdrUi, parseOrigin, parseShell, parseTmux, placeHerdr, placeInPane } from "../src/geometry";
 import { ICONS } from "../src/brands";
-import { History } from "../src/history";
-import { atuinDb, fileProblem, ownGroup, privateGroup, trusted, trustedPath } from "../src/paths";
+import { History, atuinDb } from "../src/history";
+import { fileProblem, ownGroup, privateGroup, trusted, trustedPath } from "../src/paths";
 import { makeTargets, parseMakefile, parseScripts } from "../src/sources";
 import { matchScore, secretLike, suggest as suggestAsync, typoScore } from "../src/suggest";
 import { expandAlias, fileCandidates } from "../src/generators";
@@ -122,6 +123,144 @@ describe("files in a folder", () => {
   const rows = async (buffer: string, cwd: string) =>
     ((await suggest(buffer, buffer.length, cwd, historyOf([]), NOW))?.items ?? []).map((i) => (i.run ? `run ${i.label}` : i.label));
   const caseless = existsSync(join(folder(["README.md"]), "readme.md"));
+
+  test("shfmt completes explicit paths without a spec, including the directory after ./", async () => {
+    const cwd = folder(["build-install.sh", "two words.sh"], ["scripts"]);
+    const line = "shfmt ./";
+    const { now, more } = await suggestAsync(line, line.length, cwd, historyOf([]), NOW);
+    expect(now?.items.map(({ label, insert }) => [label, insert])).toEqual([
+      ["./scripts/", "./scripts/"], ["./build-install.sh", "./build-install.sh "], ["./two words.sh", "./two\\ words.sh "],
+    ]);
+    expect(now?.tokenStart).toBe("shfmt ".length);
+    expect(now?.remove).toBe(2);
+    expect(more).toBeNull();
+    expect(await rows("true && shfmt -w ./bu", cwd)).toEqual(["./build-install.sh"]);
+    expect(await rows("shfmt ../bu", join(cwd, "scripts"))).toEqual(["../build-install.sh"]);
+    expect(await rows(`shfmt "${cwd}"/tw`, cwd)).toEqual([`${cwd}/two words.sh`]);
+    expect(await rows("shfmt ./*.s", cwd)).toEqual(["./*.sh"]);
+    expect(await rows("shfmt ", cwd)).toEqual([]);
+  });
+
+  test("spec-less path completion stays out of command names, non-path slots and project targets", async () => {
+    const cwd = folder(["file.sh", "Makefile"]);
+    registerSpec("pick-color", { name: "pick-color", args: { suggestions: ["red"] } });
+    for (const buffer of ["./", "pick-color ./", "make ./", "shfmt --format=./", "shfmt https://", "shfmt *"]) {
+      expect(await rows(buffer, cwd)).toEqual([]);
+    }
+  });
+
+  describe("wildcard suffixes", () => {
+    test("lists extension patterns by match count, without listing individual entries", async () => {
+      const cwd = folder(["a.jpg", "b.jpg", "c.jpg", "receipt.pdf", ".hidden.png", "no-ext", "x.bad;ext"], ["发票", "支付记录", "folder.zip"]);
+      const line = "view ./*";
+      const result = await suggestAsync(line, line.length, cwd, historyOf([]), NOW);
+      expect(result.now?.items.map(({ label, insert, detail }) => [label, insert, detail])).toEqual([
+        ["./*.jpg", "./*.jpg ", "3 matches"], ["./*.pdf", "./*.pdf ", "1 match"],
+      ]);
+      expect(result.now?.remove).toBe(3);
+      expect(result.now?.tokenStart).toBe("view ".length);
+      expect(result.more).toBeNull();
+      for (const partial of [".", ".j", ".jpg"]) {
+        const text = `echo ready && view ./*${partial}`;
+        const found = await suggest(text, text.length, cwd, historyOf([]), NOW);
+        expect(found?.items[0]?.insert).toBe("./*.jpg ");
+        expect(found?.remove).toBe(3 + partial.length);
+      }
+      expect(await rows("view *.z", cwd)).toEqual([]);
+    });
+
+    test("keeps directory quoting, literal filename stems, and extension case", async () => {
+      const cwd = folder([], ["报销 记录"]);
+      const dir = join(cwd, "报销 记录");
+      for (const name of ["scan-1.JPG", "scan-2.jpg", "other.pdf", ".private.png"]) writeFileSync(join(dir, name), "");
+      mkdirSync(join(dir, "scan-backup.jpg"));
+      for (const rawHead of ['"报销 记录"/scan-*', "报销\\ 记录/scan-*"]) {
+        const line = `view ${rawHead}.j`;
+        const found = await suggest(line, line.length, cwd, historyOf([]), NOW);
+        expect(found?.items.map(({ label, insert, detail }) => [label, insert, detail])).toEqual([
+          ["报销 记录/scan-*.jpg", `${rawHead}.jpg `, "2 matches"],
+        ]);
+      }
+      expect(await rows(`view "${dir}"/scan-*.J`, cwd)).toEqual([`${dir}/scan-*.JPG`]);
+      expect(await rows("view missing/*", cwd)).toEqual([]);
+    });
+
+    test("a required destination follows variadic source paths at an empty word", async () => {
+      const sources = { name: "sources", isVariadic: true, template: "filepaths" };
+      const destination = { name: "destination", template: "folders" };
+      registerSpec("move-many", { name: "move-many", args: [sources, destination] });
+      registerSpec("optional-dest", { name: "optional-dest", args: [sources, { ...destination, isOptional: true }] });
+      const cwd = folder(["a.jpg", "b.jpg"], ["发票", "支付记录"]);
+      expect((await rows("move-many ./*.jpg ", cwd)).sort()).toEqual(["发票/", "支付记录/"]);
+      expect(await rows("optional-dest ./*.jpg ", cwd)).toEqual([]);
+    });
+
+    test("only an active single star in a file argument reads suffixes; no generators run", async () => {
+      const cwd = folder(["photo.jpg"]);
+      let calls = 0;
+      registerSpec("glob-file", { name: "glob-file", args: { template: "filepaths", generators: { custom() { calls++; return ["other"]; } } } });
+      registerSpec("glob-folder", { name: "glob-folder", args: { template: "folders" } });
+      registerSpec("glob-value", { name: "glob-value", args: { suggestions: ["photo.jpg"] } });
+      for (const line of ["glob-file './*'", 'glob-file "./*"', "glob-file ./\\*", "glob-file ./**", "glob-file ./*/x*", "glob-file $HOME/*",
+        "glob-file ./*?", "glob-file ./{a,b}*", 'glob-file "$(pwd)"/*', "glob-file $(pwd)/*", "noglob glob-file ./*",
+        "glob-folder ./*", "glob-value ./*", "./*"]) {
+        expect(await rows(line, cwd)).toEqual([]);
+      }
+      expect(await rows("glob-file *", cwd)).toEqual(["*.jpg"]);
+      expect(calls).toBe(0);
+    });
+  });
+
+  describe("paths from earlier commands", () => {
+    test("the second mv offers the first one's destination before it exists", async () => {
+      // Individual specs aren't package exports; resolve mv beside the installed Fig catalog.
+      const spec = new URL("mv.js", import.meta.resolve("@withfig/autocomplete"));
+      registerSpec("mv", (await import(spec.href)).default);
+      const cwd = folder(["Figxit-other"], ["Figxit.app"]);
+      const destination = `${cwd}/Figxit.app.tmp`;
+      const before = `mv ./Figxit.app/ ${destination} && mv `;
+      const prefix = `${cwd}/Fig`;
+      const line = before + prefix;
+      const result = await suggestAsync(line, line.length, cwd, historyOf([]), NOW);
+      expect(result.now?.items[0]).toMatchObject({ label: destination, insert: `${destination} ` });
+      expect(result.now?.items.map((i) => i.label)).toContain(`${cwd}/Figxit-other`);
+      expect(result.now?.tokenStart).toBe(before.length);
+      expect(result.now?.remove).toBe(prefix.length);
+      expect(existsSync(destination)).toBe(false);
+    });
+
+    test("recent mentions come first and real folders keep their slash", async () => {
+      const cwd = folder([], ["part-real"]);
+      const line = "view ./part-old ; view ./part-real || view ./part-new && view ./part";
+      const found = await suggest(line, line.length, cwd, historyOf([]), NOW);
+      expect(found?.items.map(({ label, insert }) => [label, insert])).toEqual([
+        ["./part-new", "./part-new "], ["./part-real/", "./part-real/"], ["./part-old", "./part-old "],
+      ]);
+    });
+
+    test("an earlier quoted path inserts as a single escaped argument", async () => {
+      const line = "view './out dir/Fig App.tmp' && view ./out\\ dir/fig";
+      const result = await suggest(line, line.length, folder([]), historyOf([]), NOW);
+      expect(result?.items[0]).toMatchObject({ label: "./out dir/Fig App.tmp", insert: "./out\\ dir/Fig\\ App.tmp " });
+      expect(result?.remove).toBe("./out\\ dir/fig".length);
+    });
+
+    test("only literal paths to the left of the cursor enter a file slot", async () => {
+      const cwd = folder([]);
+      const earlier = "tool --token ./out/private './out/$expanded' ./out/glob* --log=./out/flag";
+      expect(await rows(`${earlier} && view ./out/`, cwd)).toEqual([]);
+      const middle = "view ./out/Fi";
+      expect(await suggest(`${middle} && view ./out/Fig`, middle.length, cwd, historyOf([]), NOW)).toBeNull();
+      expect(await rows("view ./out/Fig && unknown-command ./out/Fi", cwd)).toEqual([]);
+    });
+
+    test("folder-only slots use only known or explicitly spelled directories", async () => {
+      registerSpec("view-dir", { name: "view-dir", args: { template: "folders" } });
+      const cwd = folder([], ["out-real"]);
+      const line = "view ./out-real ./out-file ./out-dir/ && view-dir ./out-";
+      expect((await rows(line, cwd)).sort()).toEqual(["./out-dir/", "./out-real/"]);
+    });
+  });
 
   test("a folder with more than 300 matching entries lists every name that starts with the typed letters", async () => {
     const targets = Array.from({ length: 30 }, (_, i) => `zeta-${String(i).padStart(2, "0")}.txt`);
@@ -1192,24 +1331,100 @@ describe("specs", () => {
 });
 
 describe("atuin history", () => {
-  test("the database is found where atuin keeps it", () => {
-    const home = mkdtempSync(join(tmpdir(), "figxit-home-"));
-    const make = (path: string, body = "") => {
-      mkdirSync(join(home, path, ".."), { recursive: true });
-      writeFileSync(join(home, path), body);
-    };
-    expect(atuinDb({}, home)).toBeNull();
-    make(".local/share/atuin/history.db");
-    expect(atuinDb({}, home)).toBe(join(home, ".local/share/atuin/history.db"));
-    make(".atuin/data/history.db");
-    expect(atuinDb({}, home)).toBe(join(home, ".atuin/data/history.db"));
-    make("custom/history.db");
-    make(".atuin/config.toml", '# db_path = "~/nope.db"\ndb_path = "~/custom/history.db"\n');
-    expect(atuinDb({}, home)).toBe(join(home, "custom/history.db"));
-    expect(atuinDb({ FIGXIT_ATUIN_DB: join(home, ".local/share/atuin/history.db") }, home)).toBe(
-      join(home, ".local/share/atuin/history.db"),
-    );
-    expect(atuinDb({ FIGXIT_ATUIN_DB: join(home, "missing.db") }, home)).toBeNull();
+  const work = mkdtempSync(join(tmpdir(), "figxit-atuin-"));
+  afterAll(() => rmSync(work, { recursive: true, force: true }));
+
+  function database(path: string, command?: string, ms = NOW) {
+    mkdirSync(dirname(path), { recursive: true });
+    const db = new Database(path, { create: true });
+    try {
+      db.run("create table history(command text, cwd text, timestamp integer, exit integer, deleted_at integer)");
+      if (command) db.run("insert into history values (?, '/project', ? * 1000000, 0, null)", [command, ms]);
+    } finally {
+      db.close();
+    }
+    return path;
+  }
+
+  test("skips missing and incompatible files; discovers both Atuin layouts", () => {
+    const home = join(work, "layouts");
+    const data = join(home, "xdg-data");
+    const env = { XDG_DATA_HOME: data };
+    const modern = join(home, ".atuin/data/history.db");
+    expect(atuinDb(env, home)).toBeNull();
+    expect(existsSync(modern)).toBe(false);
+    mkdirSync(dirname(modern), { recursive: true });
+    writeFileSync(modern, "");
+    expect(atuinDb(env, home)).toBeNull();
+    const wrong = new Database(modern);
+    wrong.run("create table history(command text)");
+    wrong.close();
+    expect(atuinDb(env, home)).toBeNull();
+    const legacy = database(join(data, "atuin/history.db"));
+    expect(atuinDb(env, home)).toBe(legacy);
+    rmSync(modern);
+    database(modern);
+    expect(atuinDb(env, home)).toBe(modern);
+    expect(atuinDb({ ...env, FIGXIT_ATUIN_DB: legacy }, home)).toBe(legacy);
+    expect(atuinDb({ ...env, FIGXIT_ATUIN_DB: join(home, "absent") }, home)).toBeNull();
+  });
+
+  test("reads a configured database from a GUI-like environment without the Atuin executable", () => {
+    const home = join(work, "configured");
+    const env = { HOME: home, XDG_CONFIG_HOME: join(home, "config"), XDG_DATA_HOME: join(home, "data"), PATH: "" };
+    const config = join(env.XDG_CONFIG_HOME, "atuin/config.toml");
+    mkdirSync(dirname(config), { recursive: true });
+    writeFileSync(config, `db_path = '\${XDG_DATA_HOME}/my history.db'\n[stats]\ndb_path = 'not-the-database.db'\n`);
+    const path = database(join(env.XDG_DATA_HOME, "my history.db"), "git fixture-branch");
+    const code = `import { History } from "./history"; const h = new History(); h.refresh(); console.log(JSON.stringify([h.source, [...h.nextTokens(["git"], "/project", null).keys()]]))`;
+    const result = Bun.spawnSync([process.execPath, "-e", code], { cwd: join(import.meta.dir, "../src"), env });
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout.toString())).toEqual([path, ["fixture-branch"]]);
+
+    const override = database(join(dirname(config), "override.db"));
+    expect(atuinDb({ ...env, ATUIN_DB_PATH: "override.db" }, home)).toBe(override);
+    const defaults = database(join(env.XDG_DATA_HOME, "atuin/history.db"));
+    rmSync(path);
+    expect(atuinDb(env, home)).toBeNull(); // An explicit db_path must not silently pick an old default.
+    rmSync(config);
+    expect(atuinDb(env, home)).toBe(defaults);
+  });
+
+  test("the daemon publishes availability before any shell connects", () => {
+    const home = mkdtempSync("/tmp/figxit-atuin-");
+    try {
+      const env = {
+        HOME: home, PATH: "", XDG_CONFIG_HOME: join(home, "config"), XDG_DATA_HOME: join(home, "data"),
+        FIGXIT_SOCK: join(home, "e.sock"), FIGXIT_HELPER_SOCK: join(home, "h.sock"),
+      };
+      const status = () => {
+        const code = `import { daemon } from "./daemon"; await daemon(); console.log(JSON.stringify(await Bun.file(${JSON.stringify(join(home, "history"))}).text())); process.exit(0)`;
+        const run = Bun.spawnSync([process.execPath, "-e", code], { cwd: join(import.meta.dir, "../src"), env, timeout: 5000 });
+        expect(run.exitCode).toBe(0);
+        return JSON.parse(run.stdout.toString());
+      };
+      const path = database(join(env.XDG_DATA_HOME, "atuin/history.db"), "git sample");
+      expect(status()).toBe(`${path}\n`);
+      rmSync(path);
+      expect(status()).toBe("\n");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("replacement and removal discard stale ranking entries and availability", () => {
+    const path = database(join(work, "replaced/history.db"), "git original");
+    const h = new History(path);
+    h.refresh(0);
+    expect([...h.nextTokens(["git"], "/project", null).keys()]).toEqual(["original"]);
+    const replacement = database(path + ".new", "git restored", NOW - DAY);
+    renameSync(replacement, path);
+    h.refresh(0);
+    expect([...h.nextTokens(["git"], "/project", null).keys()]).toEqual(["restored"]);
+    rmSync(path);
+    h.refresh(0);
+    expect(h.source).toBeNull();
+    expect(h.nextTokens(["git"], "/project", null).size).toBe(0);
   });
 });
 

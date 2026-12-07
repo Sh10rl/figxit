@@ -1,11 +1,30 @@
 _figxit_bind() {
   local map=$1 tag=${1:0:1} line key value id=0 name
   local -A function macro command
-  local -A nav=(['\C-i']=tab ['\C-m']=enter ['\C-j']=enter ['\e[A']='move up' ['\eOA']='move up' ['\e[B']='move down' ['\eOB']='move down')
+  local -A nav=(['\C-i']=tab ['\e[A']='move up' ['\eOA']='move up' ['\e[B']='move down' ['\eOB']='move down')
   local edit=' \C-? \C-h \C-w \C-u \C-k \C-y \C-_ \C-b \C-f \C-a \C-e \C-p \C-n \e[C \e[D \eOC \eOD \e[H \e[F \eOH \eOF \e[3~ \e\C-? \e\C-h \ed \eb \ef '
   while IFS= read -r line; do
     [[ $line =~ ^\"(.+)\":\ (.+)$ ]] && function[${BASH_REMATCH[1]}]=${BASH_REMATCH[2]}
   done < <(bind -m "$map" -p)
+  bind -m "$map" -x "\"\\C-x\\C-_r\": _figxit_report $map"
+  bind -m "$map" '"\C-x\C-_p": ""'
+  # Clean up outstanding cursor reports before Readline submits the line.
+  # Leave custom editing functions, bind -x commands and macros on their own keys.
+  for key in '\C-m' '\C-j'; do
+    case ${function[$key]-} in
+      accept-line|operate-and-get-next)
+        bind -m "$map" "\"\\C-x\\C-_a$id\": ${function[$key]}"
+        bind -m "$map" -x "\"\\C-x\\C-_d$id\": _figxit_done $map $id"
+        bind -m "$map" "\"$key\": \"\\C-x\\C-_d$id\\C-x\\C-_p\""
+        (( ++id ))
+        ;;
+    esac
+  done
+  if [[ $map == vi-command ]]; then
+    bind -m "$map" '"\e[?": "\C-x\C-_r\C-x\C-_p"'
+    return
+  fi
+
   while IFS= read -r line; do
     [[ $line =~ ^\"(.+)\":\ \"(.*)\"$ ]] && macro[${BASH_REMATCH[1]}]=${BASH_REMATCH[2]}
   done < <(bind -m "$map" -s)
@@ -14,7 +33,6 @@ _figxit_bind() {
   done < <(bind -m "$map" -X)
 
   bind -m "$map" -x '"\C-x\C-_h": _figxit_hook'
-  bind -m "$map" '"\C-x\C-_p": ""'
   for key in "${!function[@]}"; do
     value=${function[$key]}
     if [[ $value == self-insert && ( ${#key} == 1 || $key == '\"' || $key == '\\' ) ]]; then
@@ -59,26 +77,7 @@ _figxit_bind() {
     bind -m "$map" "\"\\C-x\\C-_v\": ${function['\e']:-vi-movement-mode}"
     bind -m "$map" '"\e": "\C-x\C-_e\C-x\C-_v"'
   fi
-
-  bind -m "$map" -x "\"\\C-x\\C-_r\": _figxit_report $map"
   bind -m "$map" '"\e[?": "\C-x\C-_r\C-x\C-_p"'
-}
-
-_figxit_bind_command() {
-  local line key id=0
-  local -A function
-  while IFS= read -r line; do
-    [[ $line =~ ^\"(.+)\":\ (.+)$ ]] && function[${BASH_REMATCH[1]}]=${BASH_REMATCH[2]}
-  done < <(bind -m vi-command -p)
-  bind -m vi-command -x '"\C-x\C-_d": _figxit_done'
-  for key in '\C-m' '\C-j'; do
-    [[ -n ${function[$key]+x} ]] || continue
-    bind -m vi-command "\"\\C-x\\C-_a$id\": ${function[$key]}"
-    bind -m vi-command "\"$key\": \"\\C-x\\C-_d\\C-x\\C-_a$(( id++ ))\""
-  done
-  bind -m vi-command -x '"\C-x\C-_r": _figxit_report vi-command'
-  bind -m vi-command '"\C-x\C-_p": ""'
-  bind -m vi-command '"\e[?": "\C-x\C-_r\C-x\C-_p"'
 }
 
 _figxit_keytimeout() {

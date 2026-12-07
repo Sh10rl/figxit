@@ -168,21 +168,16 @@ enum Install {
         FileManager.default.fileExists(atPath: splitFlag)
     }
 
-    static var enterInsertsFlag: String {
-        (stoppedFlag as NSString).deletingLastPathComponent + "/enter-inserts"
-    }
-
     static var shellCount: Int {
         let path = (stoppedFlag as NSString).deletingLastPathComponent + "/shells"
         let text = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
         return engineRunning ? Int(text.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0 : 0
     }
 
-    static var historyFound: Bool {
-        let path = (stoppedFlag as NSString).deletingLastPathComponent + "/history"
-        let noted = ((try? String(contentsOfFile: path, encoding: .utf8)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let defaults = [NSHomeDirectory() + "/.atuin/data/history.db", NSHomeDirectory() + "/.local/share/atuin/history.db"]
-        return ((noted.isEmpty ? [] : [noted]) + defaults).contains { FileManager.default.fileExists(atPath: $0) }
+    static var historyFound: Bool? {
+        let marker = (engineSocket as NSString).deletingLastPathComponent + "/history"
+        guard let source = try? String(contentsOfFile: marker, encoding: .utf8) else { return nil }
+        return !source.trimmingCharacters(in: .newlines).isEmpty
     }
 
     static func markStopped(_ stopped: Bool) {
@@ -278,7 +273,7 @@ enum Checks {
         let running = Install.engineRunning
         let shells = Install.shellCount
         let tmux = find("tmux") != nil
-        let history = Install.historyFound
+        let history = running ? Install.historyFound : nil
         let access = AXIsProcessTrusted()
         return [
             Check(icon: "sf:bolt.fill", tint: "3A3A3C", title: "Engine",
@@ -295,8 +290,10 @@ enum Checks {
                   status: access ? "Allowed" : "Not allowed", level: access ? .ok : Install.splitSeen ? .bad : .off,
                   action: access ? nil : ("Allow…", #selector(SetupWindow.allowAccess))),
             Check(icon: "sf:clock.arrow.circlepath", tint: "8E8E93", title: "Atuin history",
-                  detail: "Optional. Ranks the rows by your history.",
-                  status: history ? "Found" : "Not found", level: history ? .ok : .off),
+                  detail: history == false ? "No readable history database. Check Atuin's db_path."
+                      : "Uses your Atuin command history to rank completions.",
+                  status: history.map { $0 ? "Connected" : "No database" } ?? (running ? "Checking…" : "Not checked"),
+                  level: history == true ? .ok : .off),
             carapace(),
         ]
     }
@@ -309,9 +306,9 @@ enum Checks {
         if carapaceBusy {
             detail = "Downloading and writing completions…"
         } else if let version {
-            detail = "Current completions for 1000 tools\(version.isEmpty ? "" : ", carapace \(version)")."
+            detail = "Provides subcommand and option completions.\(version.isEmpty ? "" : " Version \(version).")"
         } else {
-            detail = "Optional. Current completions for 1000 tools. 20 MB."
+            detail = "Optional. Adds subcommand and option completions. 20 MB download."
         }
         return Check(icon: "sf:arrow.triangle.2.circlepath", tint: "8E44AD", title: "carapace completions",
                      detail: detail,
@@ -389,12 +386,23 @@ enum Panel {
         return label
     }
 
-    static func row(icon: String, tint: String, title: String, tag: String?, detail: String, trailing: [NSView]) -> NSView {
+    static func row(icon: String, tint: String, title: String, tag: String?, detail: String, trailing: [NSView], info: String? = nil) -> NSView {
         let name = NSTextField(labelWithString: title)
         name.font = .systemFont(ofSize: 13, weight: .semibold)
         let heading = NSStackView(views: [name])
         heading.spacing = 6
         heading.alignment = .firstBaseline
+        if let info, let image = NSImage(systemSymbolName: "info.circle", accessibilityDescription: "About \(title)") {
+            let hint = NSImageView(image: image)
+            hint.symbolConfiguration = .init(pointSize: 12, weight: .regular)
+            hint.contentTintColor = .secondaryLabelColor
+            hint.toolTip = info
+            hint.setAccessibilityElement(true)
+            hint.setAccessibilityLabel("About \(title)")
+            hint.setAccessibilityHelp(info)
+            hint.setContentCompressionResistancePriority(.required, for: .horizontal)
+            heading.addArrangedSubview(hint)
+        }
         if let tag = tag {
             let label = NSTextField(labelWithString: tag)
             label.font = .systemFont(ofSize: 11)

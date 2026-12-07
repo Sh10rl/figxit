@@ -1,7 +1,7 @@
 import { expandCommandWords, type Aliases } from "./aliases";
 import { ICONS, type Icon } from "./brands";
 import { CARAPACE_GENERATOR } from "./carapace";
-import { escapePath, fileCandidates, lookup, pathExists, queryHead, type GenContext, type Lookup } from "./generators";
+import { escapePath, fileCandidates, lookup, pathExists, queryHead, suffixCandidates, type GenContext, type Lookup, type SuffixGlob } from "./generators";
 import type { History } from "./history";
 import { projectCandidates, repoRoot, type Candidate } from "./sources";
 import { commandIcon, emit, list, loadSpec, locate, toCandidate, type Emitted, type Spec } from "./specs";
@@ -102,6 +102,54 @@ function pathLike(token: string): boolean {
   return token.includes("/") || token.startsWith(".") || token.startsWith("~");
 }
 
+function suffixGlob(word: string, raw: string): SuffixGlob | null {
+  const star = word.indexOf("*");
+  if (star < 0) return null;
+  const head = word.slice(0, star);
+  const tail = word.slice(star);
+  if (SHELL.test(head) || /^-|^[^/]*[:=]/.test(head) || /[\x00-\x1f\x7f]/.test(raw)) return null;
+  if (head.startsWith("~") && !raw.startsWith("~/")) return null;
+  if (!/^\*(?:\.[\p{L}\p{M}\p{N}_+-]*)?$/u.test(tail) || !raw.endsWith(tail)) return null;
+  // scan already rejected an open quote. A quoted star has a closing quote in this tail.
+  const rawStar = raw.length - tail.length;
+  if (raw[rawStar - 1] === "\\") return null;
+  return { head, suffix: tail.slice(1), insertHead: raw.slice(0, rawStar + 1) };
+}
+
+// A path named before && can be the result of a command that hasn't run yet.
+function addLinePaths(files: Candidate[], segments: string[][], prefix: string, foldersOnly: boolean) {
+  const slash = prefix.lastIndexOf("/") + 1;
+  const dir = prefix.slice(0, slash);
+  const base = fold(prefix.slice(slash));
+  const mentions = new Map<string, { label: string; score: number }>();
+  for (let s = segments.length - 2; s >= 0; s--) {
+    const words = commandWords(segments[s]!);
+    for (let i = words.length - 1; i > 0; i--) {
+      const word = words[i]!;
+      if (word === prefix || !word.startsWith(dir) || !pathLike(word)) continue;
+      if (/^-|^[^/]*[:=]|[\x00-\x1f\x7f]/.test(word) || SHELL.test(word) || secretLike(word, words[i - 1])) continue;
+      if (word[slash] === "." && base.length < 2) continue;
+      if (!fold(word.slice(slash)).startsWith(base)) continue;
+      const key = word.replace(/\/$/, "");
+      if (!mentions.has(key)) mentions.set(key, { label: word, score: 1 + 1 / (mentions.size + 1) });
+    }
+  }
+  if (!mentions.size) return;
+  // Keep the disk entry's type and insertion text, including the slash on a real directory.
+  for (const file of files) {
+    const key = file.label.replace(/\/$/, "");
+    const mention = mentions.get(key);
+    if (!mention) continue;
+    file.score = mention.score;
+    mentions.delete(key);
+  }
+  for (const { label, score } of mentions.values()) {
+    const folder = label.endsWith("/");
+    if (foldersOnly && !folder) continue;
+    files.push({ label, score, detail: "path from this line", insert: escapePath(label) + (folder ? "" : " "), ...(folder ? ICONS.folder : ICONS.file) });
+  }
+}
+
 function iconFor(label: string, depth: number, command: string | undefined): Icon {
   if (depth === 0) return commandIcon(label) ?? (label === "make" ? ICONS.target : ICONS.command);
   if (label.startsWith("-")) return ICONS.flag;
@@ -193,11 +241,17 @@ async function complete(
 
   const parsed = scan(buffer.slice(0, cursor));
   if (parsed.quoted) return EMPTY;
-  const words = commandWords(parsed.segments[parsed.segments.length - 1]!);
+  const segment = parsed.segments[parsed.segments.length - 1]!;
+  const words = commandWords(segment);
   const prefix = parsed.prefix;
   const depth = words.length;
   if (depth === 0 && prefix === "") return EMPTY;
-  if (UNSAFE.test(prefix)) return EMPTY;
+  let glob: SuffixGlob | null = null;
+  if (UNSAFE.test(prefix)) {
+    if (!depth || (segment !== words && segment.slice(0, segment.length - depth).includes("noglob"))) return EMPTY;
+    glob = suffixGlob(prefix, buffer.slice(parsed.tokenStart, cursor));
+    if (!glob) return EMPTY;
+  }
 
   const expanded = expandCommandWords(words, aliases);
   const expandedSpec = await specOf(expanded[0]);
@@ -206,6 +260,8 @@ async function complete(
   const command = effectiveWords[0];
   const spec = expandedSpec ?? typedSpec;
   const project = projectCandidates(effectiveWords, prefix, cwd, spec !== null);
+  // With no spec, an explicit local path is enough to complete files (e.g. shfmt ./).
+  const pathWithoutSpec = !spec && !!command && /^(?:\.{1,2}|~)?\//.test(prefix) && !project.authoritative && project.candidates.length === 0;
   // `--opt=value`: complete the value as the option's argument, then put `--opt=` back in front.
   const equals = spec ? OPTION_VALUE.exec(prefix) : null;
   const optionHead = equals?.[0] ?? "";
@@ -213,19 +269,31 @@ async function complete(
   const valueWords = equals ? [...effectiveWords, equals[1]!] : effectiveWords;
   let position = spec ? await locate(spec, valueWords, cwd) : null;
   if (equals) position = position?.optionArg ? { ...position, optionArg: { ...position.optionArg, isOptional: false } } : null;
-  const generated = list<Spec>(position?.arg?.generators).some((generator) => !generator.template);
-  if (position?.repeated && prefix === "" && !generated) return EMPTY;
+  if (position?.repeated && prefix === "" && !list<Spec>(position.arg?.generators).some((g) => !g.template)) {
+    // A command like mv still needs its destination after the variadic sources.
+    const args = position.node.args;
+    const next: Spec | undefined = Array.isArray(args) ? args[args.indexOf(position.arg) + 1] : undefined;
+    if (!next || next.isOptional) return EMPTY;
+    position.arg = next;
+  }
   const emitted: Emitted | null = position ? emit(position, valuePrefix) : null;
+  if (glob) {
+    if (project.authoritative || !(pathWithoutSpec || emitted?.templates.has("filepaths"))) return EMPTY;
+    const items = suffixCandidates(glob, cwd, MAX_ITEMS);
+    return items.length ? { now: { items, remove: cursor - parsed.tokenStart, tokenStart: parsed.tokenStart }, more: null } : EMPTY;
+  }
   const stats = history.nextTokens(words, cwd, repoRoot(cwd), now);
   const known = depth === 0 && prefix !== "" && !prefix.includes("/") && !keyword(prefix) && (await loadSpec(prefix)) !== null;
   const covered = project.authoritative || spec !== null;
   const brand = commandIcon(command) ?? ICONS.command;
 
-  const files: Candidate[] = [];
+  let files: Candidate[] | undefined;
   const slots: { found: Lookup; head: string; filtered: boolean }[] = [];
   if (emitted && !project.authoritative) {
     if (emitted.templates.size > 0) {
-      files.push(...fileCandidates(valuePrefix, cwd, !emitted.templates.has("filepaths"), matchScore));
+      const foldersOnly = !emitted.templates.has("filepaths");
+      files = fileCandidates(valuePrefix, cwd, foldersOnly, matchScore);
+      if (parsed.segments.length > 1 && valuePrefix !== "") addLinePaths(files, parsed.segments, valuePrefix, foldersOnly);
     }
     if (project.candidates.length === 0) {
       const plain = ![...valueWords, valuePrefix].some((word) => SHELL.test(word) || BARE.test(word));
@@ -235,6 +303,8 @@ async function complete(
         slots.push({ found: lookup(generator, input, now), head: queryHead(generator, valuePrefix), filtered: generator.filtered === true });
       }
     }
+  } else if (pathWithoutSpec) {
+    files = fileCandidates(prefix, cwd, false, matchScore);
   }
 
   const assemble = (dynamic: { item: unknown; head: string; filtered: boolean }[]): Suggestion | null => {
@@ -272,7 +342,7 @@ async function complete(
       }
       pickValue(candidate);
     }
-    files.forEach(pickValue);
+    files?.forEach(pickValue);
 
     const claimed = new Set<string>();
     for (const candidate of merged.values()) {
@@ -345,8 +415,7 @@ async function complete(
     const sibling = (item: Candidate) => (item.icon === ICONS.folder.icon || item.icon === ICONS.file.icon) && !own.includes(fold(item.label));
     if (!exact && valuePrefix !== "" && items.some(sibling) && pathExists(valuePrefix, cwd)) exact = { label: prefix, detail: "", score: 0 };
     if (prefix !== "" && (prefixed || exact)) items = items.filter((item) => matches.get(item)! >= 0.9);
-    // Nothing matches as typed: list the nearest misses, like `stauts` for `status`. They are never
-    // chosen on their own, so Enter still runs the line as typed; Tab or the arrow keys pick one.
+    // List near misses like `stauts` for `status` without automatically highlighting one.
     if (items.length === 0 && !exact && !pathLike(prefix)) {
       const near: [Candidate, number][] = [];
       for (const candidate of merged.values()) {

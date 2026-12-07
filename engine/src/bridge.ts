@@ -65,7 +65,7 @@ export function advance(fields: string[], width: number): string[] {
 }
 
 export function splitTyped(typed: string): { text: string; key: string } {
-  const keys: Record<string, string> = { "\r": "enter", "\n": "enter", "\t": "tab", "\x7f": "backspace" };
+  const keys: Record<string, string> = { "\r": "enter", "\n": "ctrl-j", "\t": "tab", "\x7f": "backspace" };
   const stop = typed.search(/[\x00-\x1f\x7f]/);
   if (stop < 0) return { text: typed, key: "" };
   return { text: typed.slice(0, stop), key: keys[typed[stop]!] ?? "" };
@@ -101,7 +101,7 @@ export class Bridge {
         break;
       case "a":
         this.accepting = f[1] ?? "";
-        if (!this.wires.engine(f[2] === "R" ? (f[3] === "1" ? `R${SEP}1` : "R") : "A")) this.answer(`-1${SEP}`);
+        if (f[2] !== "A" || !this.wires.engine("A")) this.answer(`-1${SEP}`);
         return;
       case "p": {
         const found = this.plain && this.wires.locate ? this.wires.locate(f[2] ?? "", f[3] ?? "") : { fields: null, typed: "", busy: false };

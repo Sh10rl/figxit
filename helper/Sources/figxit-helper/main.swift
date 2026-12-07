@@ -271,6 +271,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             forget()
             popup.hide()
             return try? encoder.encode(StatusReply(ok: true, error: nil, placement: nil))
+        case "accessibility", "request-accessibility":
+            let trusted = AXIsProcessTrusted()
+            if !trusted && request.cmd == "request-accessibility" {
+                DispatchQueue.main.async { Access.request() }
+            }
+            return try? encoder.encode(["axTrusted": trusted])
         case "probe":
             return try? encoder.encode(Geometry.probe(grid: request.grid))
         case "open":
