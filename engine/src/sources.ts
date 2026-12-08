@@ -32,7 +32,6 @@ const SECTION = /^##@\s*(.+)$/;
 const INCLUDE = /^ *(?:-include|sinclude|include)\s+(.*)$/;
 const INCLUDE_DEPTH = 4;
 const MAX_FILE = 512 * 1024;
-const MAX_DETAIL = 64;
 const MAKE_ELSEWHERE = /^(-C|-f|--directory|--file|--makefile)/;
 const MAKE_VALUE = /^-[jlokIW]$/;
 const CAUTION_TAG = /^\[(prod|production|danger|caution)\]\s*/i;
@@ -59,8 +58,7 @@ function cached(path: string, build: (text: string) => Candidate[]): Candidate[]
 }
 
 function describe(section: string, help: string): string {
-  const text = section && help ? `${section} · ${help}` : section || help || "make target";
-  return text.length > MAX_DETAIL ? text.slice(0, MAX_DETAIL - 1) + "…" : text;
+  return section && help ? `${section} · ${help}` : section || help || "make target";
 }
 
 export function parseMakefile(text: string, read: (name: string) => string | null = () => null): Candidate[] {
@@ -140,16 +138,13 @@ export function parseScripts(text: string): Candidate[] {
     if (!scripts || typeof scripts !== "object") return [];
     return Object.entries(scripts)
       .filter(([, body]) => typeof body === "string")
-      .map(([name, body]) => {
-        const command = body as string;
-        return {
-          label: name,
-          detail: command.length > 48 ? command.slice(0, 47) + "…" : command,
-          score: 1,
-          ...verbIcon(name),
-          ...(cautious(name) ? { tint: CAUTION } : {}),
-        };
-      });
+      .map(([name, body]) => ({
+        label: name,
+        detail: body as string,
+        score: 1,
+        ...verbIcon(name),
+        ...(cautious(name) ? { tint: CAUTION } : {}),
+      }));
   } catch {
     return [];
   }

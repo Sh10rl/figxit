@@ -17,11 +17,9 @@ enum Scene {
     }
 
     private static func list(_ items: [Item], dark: Bool) -> NSImage? {
-        let view = ListView(frame: NSRect(origin: .zero, size: ListView.size(for: items)))
+        let view = ListView(previewing: items)
         let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         view.appearance = appearance
-        view.items = items
-        view.selected = 0
         view.background = dark ? NSColor(white: 0.17, alpha: 1) : NSColor(white: 0.96, alpha: 1)
         guard let rep = bitmap(view.bounds.size) else { return nil }
         appearance?.performAsCurrentDrawingAppearance { view.cacheDisplay(in: view.bounds, to: rep) }

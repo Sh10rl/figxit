@@ -36,7 +36,6 @@ export interface Emitted {
   filters: TemplateFilter[];
 }
 
-const MAX_DETAIL = 64;
 const CONTROL = /[\x00-\x1f]/;
 const NAME = /^[\w@.+-]+(\/[\w@.+-]+)*$/;
 const ALIAS = /^[\w@.+:-]{1,48}$/;
@@ -273,9 +272,7 @@ export async function locate(spec: Spec, words: string[], cwd = "/"): Promise<Po
 }
 
 function detailOf(item: Spec, fallback: string): string {
-  const text = typeof item.description === "string" ? item.description.split("\n")[0]!.trim() : "";
-  if (!text) return fallback;
-  return text.length > MAX_DETAIL ? text.slice(0, MAX_DETAIL - 1) + "…" : text;
+  return (typeof item.description === "string" && item.description.trim().replace(/\s+/g, " ")) || fallback;
 }
 
 function hintIcon(item: Spec, fallback: Icon): Icon {

@@ -162,6 +162,8 @@ To hide the menu bar icon, turn off **Show in menu bar** in Settings. Run `figxi
 | Enter | Use your shell's usual Enter binding on the line as typed |
 | Esc | Close the list |
 
+Leave a clipped row highlighted for 0.4 seconds to see its full text. Moving to another row folds it back.
+
 When the list is closed, your keys work as before.
 
 For a typo like `git stauts`, Tab accepts the suggested `status`; Enter submits `git stauts`.

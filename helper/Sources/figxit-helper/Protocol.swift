@@ -13,7 +13,7 @@ struct Grid: Decodable {
     let right: Bool?
 }
 
-struct Item: Decodable {
+struct Item: Decodable, Equatable {
     let label: String
     let detail: String?
     let icon: String?

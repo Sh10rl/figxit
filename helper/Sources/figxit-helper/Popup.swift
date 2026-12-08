@@ -150,21 +150,65 @@ final class ListView: NSView {
             : .secondaryLabelColor
     }
     var background: NSColor?
-    var metrics = ListMetrics.current
+    private(set) var metrics = ListMetrics.current
+    private var rows: [PopupRowText] = []
+    private(set) var preferredWidth = ListMetrics.current.minWidth
+    private(set) var selected = -1
+    private var measuredWidth: CGFloat?
+    private var expansion: PopupRowText.Expansion?
+    private(set) var progress: CGFloat = 0
 
-    var items: [Item] = []
-    var selected = 0
+    var expandableItem: Item? {
+        guard let measuredWidth, selected >= 0, rows[selected].isTruncated(at: measuredWidth) else { return nil }
+        return rows[selected].item
+    }
+    var collapsedHeight: CGFloat { CGFloat(rows.count) * metrics.rowHeight + 2 * metrics.inset }
+    var extraHeight: CGFloat { expansion?.extraHeight ?? 0 }
+    var contentHeight: CGFloat { collapsedHeight + progress * extraHeight }
 
     override var isFlipped: Bool { true }
 
-    static func size(for items: [Item], metrics m: ListMetrics = .current) -> NSSize {
-        let widest = items.map { item -> CGFloat in
-            let label = (item.label as NSString).size(withAttributes: [.font: m.labelFont]).width
-            let detail = item.detail.map { ($0 as NSString).size(withAttributes: [.font: m.detailFont]).width + m.detailGap + 8 } ?? 0
-            return label + detail
-        }.max() ?? 0
-        let width = min(max(widest + 2 * m.inset + m.labelOffset + 14, m.minWidth), maxWidth)
-        return NSSize(width: width, height: CGFloat(items.count) * m.rowHeight + 2 * m.inset)
+    func setItems(_ items: [Item], metrics m: ListMetrics) {
+        guard m.rowHeight != metrics.rowHeight || !rows.elementsEqual(items, by: { $0.item == $1 }) else { return }
+        metrics = m
+        rows = items.map { PopupRowText($0, metrics: m) }
+        preferredWidth = min(Self.maxWidth, rows.reduce(m.minWidth) { max($0, $1.preferredWidth) })
+        measuredWidth = nil
+    }
+
+    func highlight(_ index: Int, at width: CGFloat) {
+        let index = rows.indices.contains(index) ? index : -1
+        guard selected != index || measuredWidth != width else { return }
+        if measuredWidth == width && progress == 0 {
+            if rows.indices.contains(selected) { setNeedsDisplay(rowRect(selected)) }
+            if index >= 0 { setNeedsDisplay(rowRect(index)) }
+        } else {
+            needsDisplay = true
+        }
+        selected = index
+        measuredWidth = width
+        expansion = nil
+    }
+
+    func reveal(_ value: CGFloat) {
+        // Fast navigation only tests the single-line fit. Lay out the full text once the dwell ends.
+        if value == 0 {
+            expansion = nil
+        } else if expansion == nil, let measuredWidth, selected >= 0 {
+            expansion = rows[selected].expansion(at: measuredWidth)
+        }
+        guard value != progress else { return }
+        progress = value
+        needsDisplay = true
+    }
+
+    /// A still image shows the highlighted row as it looks after the dwell and animation.
+    convenience init(previewing items: [Item]) {
+        self.init(frame: .zero)
+        setItems(items, metrics: .current)
+        highlight(0, at: preferredWidth)
+        reveal(1)
+        setFrameSize(NSSize(width: preferredWidth, height: contentHeight))
     }
 
     private func drawIcon(_ item: Item, in row: NSRect) {
@@ -190,13 +234,9 @@ final class ListView: NSView {
     }
 
     func rowRect(_ index: Int) -> NSRect {
-        NSRect(x: metrics.inset, y: metrics.inset + CGFloat(index) * metrics.rowHeight, width: bounds.width - 2 * metrics.inset, height: metrics.rowHeight)
-    }
-
-    func select(_ index: Int) {
-        guard index != selected else { return }
-        for row in [selected, index] where row >= 0 && row < items.count { setNeedsDisplay(rowRect(row)) }
-        selected = index
+        let extra = progress * extraHeight
+        return NSRect(x: metrics.inset, y: metrics.inset + CGFloat(index) * metrics.rowHeight + (index > selected ? extra : 0),
+                      width: bounds.width - 2 * metrics.inset, height: metrics.rowHeight + (index == selected ? extra : 0))
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -204,7 +244,7 @@ final class ListView: NSView {
             background.setFill()
             bounds.fill()
         }
-        for (index, item) in items.enumerated() {
+        for (index, text) in rows.enumerated() {
             let row = rowRect(index)
             guard row.intersects(dirtyRect) else { continue }
             let active = index == selected
@@ -212,41 +252,70 @@ final class ListView: NSView {
                 NSColor.controlAccentColor.setFill()
                 NSBezierPath(roundedRect: row, xRadius: metrics.rowRadius, yRadius: metrics.rowRadius).fill()
             }
-            drawIcon(item, in: row)
-            let labelColor: NSColor = active ? .white : .labelColor
-            let detailColor: NSColor = active ? NSColor.white.withAlphaComponent(0.8) : Self.detailColor
-            let label = NSMutableAttributedString(string: item.label, attributes: [.font: metrics.labelFont, .foregroundColor: labelColor])
-            let dimColor: NSColor = active ? NSColor.white.withAlphaComponent(0.6) : Self.detailColor
-            for range in item.dim ?? [] where range.count == 2 && range[0] >= 0 && range[1] > 0 && range[0] + range[1] <= label.length {
-                label.addAttribute(.foregroundColor, value: dimColor, range: NSRange(location: range[0], length: range[1]))
-            }
-            let labelX = row.minX + metrics.labelOffset
-            let right = row.maxX - 10
-            let labelWidth = min(label.size().width, right - labelX)
-            drawLine(label, x: labelX, width: labelWidth, in: row)
-            if let text = item.detail, !text.isEmpty {
-                let detail = NSAttributedString(string: text, attributes: [.font: metrics.detailFont, .foregroundColor: detailColor])
-                let start = labelX + labelWidth + metrics.detailGap
-                let natural = detail.size().width
-                let width = min(natural, right - start)
-                if width == natural || width >= 24 { drawLine(detail, x: right - width, width: width, in: row) }
-            }
+            let firstLine = NSRect(x: row.minX, y: row.minY, width: row.width, height: metrics.rowHeight)
+            drawIcon(text.item, in: firstLine)
+            text.draw(in: row, active: active, expansion: active ? expansion : nil, progress: active ? progress : 0)
         }
     }
+}
 
-    private func drawLine(_ text: NSAttributedString, x: CGFloat, width: CGFloat, in row: NSRect) {
-        let line = NSMutableAttributedString(attributedString: text)
-        let style = NSMutableParagraphStyle()
-        style.lineBreakMode = .byTruncatingTail
-        line.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: line.length))
-        let height = line.size().height
-        line.draw(with: NSRect(x: x, y: row.midY - height / 2, width: width, height: height), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+/// Repositioning the panel or refreshing the same highlighted candidate must not restart its dwell.
+struct PopupDisclosure {
+    static let delay: TimeInterval = 0.4
+    static let duration: TimeInterval = 0.18
+    private var target: Item?
+    private var startsAt: TimeInterval = 0
+
+    mutating func focus(_ item: Item?, now: TimeInterval) -> Bool {
+        guard target != item else { return false }
+        target = item
+        startsAt = now + Self.delay
+        return true
+    }
+
+    func progress(at now: TimeInterval, reduceMotion: Bool) -> CGFloat {
+        guard target != nil, now >= startsAt else { return 0 }
+        if reduceMotion { return 1 }
+        let t = CGFloat(min(1, (now - startsAt) / Self.duration))
+        return t * t * (3 - 2 * t)
+    }
+}
+
+/// AppKit screen coordinates. Interpolating the two fitted frames avoids a jump halfway through
+/// expansion if the full row only fits above the caret.
+struct PopupAnchor {
+    let x: CGFloat
+    let below: CGFloat
+    let above: CGFloat
+    let visible: CGRect
+
+    private func fitted(width: CGFloat, height: CGFloat) -> NSRect {
+        let bottomEdge = min(visible.maxY, max(visible.minY, below))
+        let topEdge = min(visible.maxY, max(visible.minY, above))
+        let lowerRoom = bottomEdge - visible.minY
+        let upperRoom = visible.maxY - topEdge
+        let useLower = height <= lowerRoom || (height > upperRoom && lowerRoom >= upperRoom)
+        let h = min(height, useLower ? lowerRoom : upperRoom)
+        return NSRect(x: max(visible.minX, min(x, visible.maxX - width)),
+                      y: useLower ? bottomEdge - h : topEdge, width: width, height: h)
+    }
+
+    func frame(width: CGFloat, collapsed: CGFloat, extra: CGFloat, progress: CGFloat) -> NSRect {
+        let start = fitted(width: width, height: collapsed)
+        guard extra > 0, progress > 0 else { return start }
+        let end = fitted(width: width, height: collapsed + extra)
+        return NSRect(x: start.minX, y: start.minY + (end.minY - start.minY) * progress,
+                      width: width, height: start.height + (end.height - start.height) * progress)
     }
 }
 
 final class PopupController {
     private let panel: PopupPanel
     private let list = ListView()
+    private let viewport = NSScrollView()
+    private var anchor: PopupAnchor?
+    private var disclosure = PopupDisclosure()
+    private var revealTimer: Timer?
     private var glass: NSView?
     private var fallback: NSVisualEffectView?
     private var width: CGFloat = 0
@@ -270,12 +339,17 @@ final class PopupController {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         panel.animationBehavior = .none
 
-        list.autoresizingMask = [.width, .height]
+        viewport.autoresizingMask = [.width, .height]
+        viewport.drawsBackground = false
+        viewport.borderType = .noBorder
+        viewport.scrollerStyle = .overlay
+        viewport.autohidesScrollers = true
+        viewport.documentView = list
         let glassOn = UserDefaults.standard.object(forKey: "glass") as? Bool ?? true
         if #available(macOS 26.0, *), glassOn {
             let glass = NSGlassEffectView()
             glass.cornerRadius = 12
-            glass.contentView = list
+            glass.contentView = viewport
             panel.contentView = glass
             self.glass = glass
         } else {
@@ -288,7 +362,7 @@ final class PopupController {
             background.layer?.masksToBounds = true
             background.layer?.borderWidth = 0.5
             background.layer?.borderColor = NSColor.separatorColor.cgColor
-            background.addSubview(list)
+            background.addSubview(viewport)
             panel.contentView = background
             fallback = background
         }
@@ -297,31 +371,20 @@ final class PopupController {
     func show(items: [Item], selected: Int, placement: Placement) {
         guard !items.isEmpty else { return hide() }
         let opening = !panel.isVisible
+        let metrics = opening ? ListMetrics.current : list.metrics
         if opening {
-            applyMetrics(.current)
+            applyMetrics(metrics)
             applyTheme(.current)
         }
-        let needed = ListView.size(for: items, metrics: list.metrics)
-        width = min(max(opening ? 0 : width, (needed.width / Self.widthStep).rounded(.up) * Self.widthStep), ListView.maxWidth)
-        let size = NSSize(width: width, height: needed.height)
         let primary = Geometry.primaryHeight()
-        let anchor = CGRect(x: placement.x, y: placement.yTop, width: 1, height: placement.yBelow - placement.yTop)
-        let visible = (Geometry.screen(containing: anchor) ?? NSScreen.main)?.visibleFrame ?? .zero
-
-        var top = primary - CGFloat(placement.yBelow) - 2
-        if top - size.height < visible.minY {
-            top = primary - CGFloat(placement.yTop) + size.height + 2
-        }
-        var x = CGFloat(placement.x)
-        if x + size.width > visible.maxX { x = visible.maxX - size.width }
-        if x < visible.minX { x = visible.minX }
-
-        list.items = items
-        list.selected = selected < 0 ? -1 : min(selected, items.count - 1)
-        let frame = NSRect(x: x, y: top - size.height, width: size.width, height: size.height)
-        if panel.frame != frame { panel.setFrame(frame, display: false) }
-        if list.superview === panel.contentView { list.frame = panel.contentView?.bounds ?? .zero }
-        list.needsDisplay = true
+        let caret = CGRect(x: placement.x, y: placement.yTop, width: 1, height: placement.yBelow - placement.yTop)
+        guard let visible = (Geometry.screen(containing: caret) ?? NSScreen.main)?.visibleFrame else { return hide() }
+        anchor = PopupAnchor(x: placement.x, below: primary - placement.yBelow - 2,
+                             above: primary - placement.yTop + 2, visible: visible)
+        list.setItems(items, metrics: metrics)
+        let rounded = (list.preferredWidth / Self.widthStep).rounded(.up) * Self.widthStep
+        width = min(visible.width, ListView.maxWidth, max(opening ? 0 : width, rounded))
+        highlight(selected)
         guard opening else { return }
         panel.alphaValue = 0
         panel.orderFrontRegardless()
@@ -333,7 +396,6 @@ final class PopupController {
     }
 
     private func applyMetrics(_ metrics: ListMetrics) {
-        list.metrics = metrics
         if #available(macOS 26.0, *), let glass = glass as? NSGlassEffectView {
             glass.cornerRadius = metrics.corner
         }
@@ -352,10 +414,67 @@ final class PopupController {
     }
 
     func select(_ index: Int) {
-        list.select(index)
+        guard panel.isVisible, index != list.selected else { return }
+        highlight(index)
+    }
+
+    private func highlight(_ index: Int) {
+        let moved = list.selected != index
+        list.highlight(index, at: width)
+        let target = list.expandableItem
+        let changed = disclosure.focus(target, now: ProcessInfo.processInfo.systemUptime)
+        if changed {
+            revealTimer?.invalidate()
+            revealTimer = nil
+            if target != nil {
+                let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+                let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
+                    guard let self, self.revealTimer === timer else { return timer.invalidate() }
+                    let progress = self.disclosure.progress(at: ProcessInfo.processInfo.systemUptime, reduceMotion: reduceMotion)
+                    self.list.reveal(progress)
+                    self.fitPanel()
+                    if progress >= 1 {
+                        timer.invalidate()
+                        self.revealTimer = nil
+                    }
+                }
+                timer.fireDate = Date(timeIntervalSinceNow: PopupDisclosure.delay)
+                revealTimer = timer
+                RunLoop.main.add(timer, forMode: .common)
+            }
+        }
+        list.reveal(changed ? 0 : list.progress)
+        fitPanel(followSelection: moved || changed)
+    }
+
+    private func fitPanel(followSelection: Bool = false) {
+        guard let anchor else { return }
+        let frame = anchor.frame(width: width, collapsed: list.collapsedHeight, extra: list.extraHeight, progress: list.progress)
+        let size = NSSize(width: width, height: list.contentHeight)
+        let resized = panel.frame.size != frame.size || list.frame.size != size
+        if panel.frame != frame { panel.setFrame(frame, display: false) }
+        if let content = panel.contentView, viewport.superview === content, viewport.frame != content.bounds {
+            viewport.frame = content.bounds
+        }
+        if list.frame.size != size { list.setFrameSize(size) }
+        // Keep normal popups click-through. A description taller than the available screen can
+        // still be read by scrolling the document without taking keyboard focus from the terminal.
+        let overflow = size.height > frame.height + 0.5
+        if panel.ignoresMouseEvents == overflow { panel.ignoresMouseEvents = !overflow }
+        if viewport.hasVerticalScroller != overflow { viewport.hasVerticalScroller = overflow }
+        if overflow, list.selected >= 0, followSelection || resized {
+            var row = list.rowRect(list.selected)
+            row.size.height = min(row.height, viewport.contentSize.height)
+            list.scrollToVisible(row)
+        }
     }
 
     func hide() {
+        revealTimer?.invalidate()
+        revealTimer = nil
+        _ = disclosure.focus(nil, now: 0)
+        list.reveal(0)
+        anchor = nil
         panel.orderOut(nil)
         panel.alphaValue = 1
     }

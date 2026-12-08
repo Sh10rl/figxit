@@ -297,10 +297,8 @@ func snapshot(itemsPath: String, outPath: String, dark: Bool, scale: CGFloat) ->
     guard let data = FileManager.default.contents(atPath: itemsPath),
           let items = try? JSONDecoder().decode([Item].self, from: data)
     else { exit(2) }
-    let view = ListView(frame: NSRect(origin: .zero, size: ListView.size(for: items)))
+    let view = ListView(previewing: items)
     view.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-    view.items = items
-    view.selected = 0
     view.background = dark ? NSColor(white: 0.16, alpha: 1) : NSColor(white: 0.93, alpha: 1)
     guard let rep = NSBitmapImageRep(
         bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width * scale), pixelsHigh: Int(view.bounds.height * scale),

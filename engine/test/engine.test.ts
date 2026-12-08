@@ -426,8 +426,11 @@ describe("Makefile and package.json", () => {
   }, 15000);
 
   test("adds the ##@ section to the help text", () => {
-    const targets = parseMakefile("##@ Build\nbuild: ## Build the project\ninstall:\n##@ Tests\ntest-e2e: deps ## Run the e2e tests\n");
-    expect(targets.map((t) => t.detail)).toEqual(["Build · Build the project", "Build", "Tests · Run the e2e tests"]);
+    const help = "Compile the project and its dependencies, then publish the generated documentation locally";
+    const targets = parseMakefile(`##@ Build\nbuild: ## ${help}\ninstall:\n##@ Tests\ntest-e2e: deps ## Run the e2e tests\n`);
+    expect(targets.map((t) => [t.label, t.detail])).toEqual([
+      ["build", `Build · ${help}`], ["install", "Build"], ["test-e2e", "Tests · Run the e2e tests"],
+    ]);
   });
 
   test("finds the verb in a target or script name", () => {
@@ -446,7 +449,10 @@ describe("Makefile and package.json", () => {
   });
 
   test("reads package.json scripts, and nothing from a broken file", () => {
-    expect(parseScripts('{"scripts":{"dev":"vite","lint":"eslint ."}}').map((s) => s.label)).toEqual(["dev", "lint"]);
+    const command = 'vite build --config ./config/vite.production.ts && echo "production build complete"';
+    expect(parseScripts(JSON.stringify({ scripts: { build: command, lint: "eslint ." } })).map((s) => [s.label, s.detail])).toEqual([
+      ["build", command], ["lint", "eslint ."],
+    ]);
     expect(parseScripts("not json")).toEqual([]);
   });
 });
@@ -1239,6 +1245,30 @@ describe("specs", () => {
 
   test("lists subcommands by priority and hides deprecated and hidden ones", async () => {
     expect(await labels("tool ")).toEqual(["top", "checkout", "run"]);
+  });
+
+  test("keeps full spec help separate from the text inserted for a subcommand or option", async () => {
+    const summary = "Inspect the project configuration and list every file used to resolve the current settings.";
+    const continuation = "Includes files inherited from parent directories.";
+    const optionHelp = "Choose the output format for the inspection report without changing the project configuration.";
+    registerSpec("figxit-inspector", {
+      name: "figxit-inspector",
+      subcommands: [{
+        name: "inspect",
+        displayName: "Inspect project settings",
+        description: `  ${summary}\n  ${continuation}\n`,
+        options: [
+          { name: ["-f", "--format"], description: optionHelp, requiresSeparator: "=" },
+          { name: "--quiet", description: " \n " },
+        ],
+      }],
+    });
+    const row = async (buffer: string) => (await suggest(buffer, buffer.length, "/here", historyOf([]), NOW))?.items[0];
+    expect(await row("figxit-inspector ins")).toMatchObject({
+      label: "Inspect project settings", detail: `${summary} ${continuation}`, insert: "inspect ",
+    });
+    expect(await row("figxit-inspector inspect --fo")).toMatchObject({ label: "--format", detail: optionHelp, insert: "--format=" });
+    expect(await row("figxit-inspector inspect --qu")).toMatchObject({ label: "--quiet", detail: "option" });
   });
 
   test("matches a subcommand by its alias", async () => {
