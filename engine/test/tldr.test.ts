@@ -75,6 +75,7 @@ describe("examples when nothing is found", () => {
       ["path/to/file", " "],
     ]);
     expect(found.items[0]!.run).toBe(true);
+    expect(found.items[0]!.detail).toBe("command");
     expect(found.items.slice(1).some((item) => item.pick || item.likely)).toBe(false);
     expect(found.items[1]!.dim).toEqual([[9, 16]]);
     expect(found.items[1]!.detail).toBe("Expand the archive");
@@ -119,6 +120,7 @@ describe("examples when nothing is found", () => {
         [name, undefined], ["--oneline", " --oneline "], ["--all --long", " --all --long "],
       ]);
       expect(found.remove).toBe(0);
+      expect(found.items[0]!.detail).toBe("alias → eza --group-directories-first");
     }
     expect((await list("ls --o", aliases))?.items.map((row) => row.insert)).toEqual(["--oneline "]);
     expect(await list("ls --dir", aliases)).toBeNull();
@@ -135,7 +137,9 @@ describe("examples when nothing is found", () => {
     const aliases = parseAliases("xl=xtool --verbose list\ny=ytool");
     expect((await list("xl", aliases))?.items.map((row) => row.label)).toEqual(["xl", "--all"]);
     expect(await list("xl --unknown ", aliases)).toBeNull();
-    expect((await list("y", aliases))?.items.map((row) => row.label)).toEqual(["y", "start"]);
+    const hinted = (await list("y", aliases))!.items;
+    expect(hinted.map((row) => row.label)).toEqual(["y", "start"]);
+    expect(hinted[0]).toMatchObject({ run: true, detail: "alias → ytool" });
   });
 
   test("no pages, no examples", async () => {

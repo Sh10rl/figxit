@@ -224,12 +224,12 @@ final class ListView: NSView {
             let right = row.maxX - 10
             let labelWidth = min(label.size().width, right - labelX)
             drawLine(label, x: labelX, width: labelWidth, in: row)
-            if let text = item.detail {
+            if let text = item.detail, !text.isEmpty {
                 let detail = NSAttributedString(string: text, attributes: [.font: metrics.detailFont, .foregroundColor: detailColor])
                 let start = labelX + labelWidth + metrics.detailGap
-                let width = min(detail.size().width, right - start)
-                // Right-aligned when it fits; cut with an ellipsis when the label leaves too little room.
-                if width >= 24 { drawLine(detail, x: right - width, width: width, in: row) }
+                let natural = detail.size().width
+                let width = min(natural, right - start)
+                if width == natural || width >= 24 { drawLine(detail, x: right - width, width: width, in: row) }
             }
         }
     }

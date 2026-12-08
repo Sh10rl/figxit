@@ -184,6 +184,18 @@ function iconFor(label: string, depth: number, command: string | undefined): Ico
 
 const COMMAND = /^[\w.+-]+$/;
 
+function commandDetail(name: string, aliases?: Aliases, expanded?: string[]): string {
+  if (aliases?.get(name) === undefined) return "command";
+  const words = expanded ?? expandCommandWords([name], aliases);
+  if ((words.length === 1 && words[0] === name) ||
+      words.some((word, i) => /[\x00-\x1f\x7f]/.test(word) || secretLike(word, words[i - 1]))) return "alias";
+  return `alias → ${words.map((word) => word ? escapePath(word) : "''").join(" ")}`;
+}
+
+function runRow(label: string, detail: string): Candidate {
+  return { label, detail, score: 0, icon: "sf:return", tint: "3A3A3C", run: true };
+}
+
 export async function suggest(
   buffer: string,
   cursor: number,
@@ -207,11 +219,12 @@ function examples(buffer: string, cursor: number, aliases?: Aliases): Suggestion
   const lead = words.length === 0;
   if (lead && (!COMMAND.test(parsed.prefix) || keyword(parsed.prefix))) return null;
   const typed = lead ? [parsed.prefix] : words;
-  const expanded = expandCommandWords(typed, aliases);
+  const commandAliases = lead && buffer.slice(parsed.tokenStart, cursor) !== parsed.prefix ? undefined : aliases;
+  const expanded = expandCommandWords(typed, commandAliases);
   const rows = tldrExamples(expanded, lead ? "" : parsed.prefix, expanded.length - typed.length, lead);
   if (rows.length === 0) return null;
   if (lead) {
-    const run: Candidate = { label: parsed.prefix, detail: "Run", score: 0, icon: "sf:return", tint: "3A3A3C", run: true };
+    const run = runRow(parsed.prefix, commandDetail(parsed.prefix, commandAliases, expanded));
     return { items: [run, ...rows].slice(0, MAX_ITEMS), remove: 0, tokenStart: cursor, lead: 1 };
   }
   return { items: rows.slice(0, MAX_ITEMS), remove: cursor - parsed.tokenStart, tokenStart: parsed.tokenStart };
@@ -236,7 +249,7 @@ async function completions(
       .filter((item) => item.icon !== ICONS.folder.icon && item.icon !== ICONS.file.icon)
       .map((item) => ({ ...item, insert: ` ${item.insert ?? `${item.label} `}` }));
     if (rows.length === 0) return null;
-    const run: Candidate = { label: head, detail: "Run", score: 0, icon: "sf:return", tint: "3A3A3C", run: true };
+    const run = runRow(head, commandDetail(head, aliases));
     return { items: [run, ...rows].slice(0, MAX_ITEMS), remove: 0, tokenStart: cursor, lead: 1 };
   };
   const first = ahead(next.now);
@@ -341,7 +354,9 @@ async function complete(
     return items.length ? { now: { items, remove: cursor - parsed.tokenStart, tokenStart: parsed.tokenStart }, more: null } : EMPTY;
   }
   const stats = history.nextTokens(words, cwd, repoRoot(cwd), now);
-  const known = depth === 0 && prefix !== "" && !prefix.includes("/") && !keyword(prefix) && (await loadSpec(prefix)) !== null;
+  const headAliases = depth === 0 && aliases && buffer.slice(parsed.tokenStart, cursor) === prefix ? aliases : undefined;
+  const known = depth === 0 && prefix !== "" && !prefix.includes("/") && !keyword(prefix) &&
+    (headAliases?.get(prefix) !== undefined || (await loadSpec(prefix)) !== null);
   const covered = project.authoritative || spec !== null;
   const brand = commandIcon(command) ?? ICONS.command;
 
@@ -492,7 +507,9 @@ async function complete(
     if (items.length === 0) return null;
 
     items.sort((a, b) => b.score - a.score || a.label.localeCompare(b.label));
-    if (exact && !exact.hold && !DOTS.test(prefix)) items.unshift({ label: prefix, detail: "Run", score: 0, icon: "sf:return", tint: "3A3A3C", run: true });
+    if (exact && !exact.hold && !DOTS.test(prefix)) {
+      items.unshift(runRow(prefix, depth === 0 ? commandDetail(prefix, headAliases) : "Run"));
+    }
     return { items: items.slice(0, MAX_ITEMS), remove: cursor - parsed.tokenStart, tokenStart: parsed.tokenStart };
   };
 

@@ -11,14 +11,14 @@ Free and open source. No account, no AI chat, no telemetry.
 ## Features
 
 - **Commands you run, with their icons**: type `p` for `python3`, `pnpm`, `psql`
-- **Subcommands and options** for 700+ tools: `git ch`, `docker run --`. [carapace](#carapace-completions) adds newer completions for about 1,000 commands.
+- **Subcommands and options** for 700+ tools, with [carapace](#carapace-completions) for newer flags
 - **Live values**: git branches, SSH hosts, files and folders
 - **Makefile targets and `package.json` scripts**, with their help text
 - **Ranked by your history** in the current folder, with [Atuin](https://atuin.sh)
 - **Red icons for production** targets, scripts, and hosts
-- **Your aliases**: `k get ` completes like `kubectl get `, and `git co ` like `git checkout `
+- **Shell aliases**: with `alias k=kubectl`, the first row shows `k` and `alias → kubectl`
 - **zoxide**: `z rack` lists the folders `z` would jump to
-- **Examples from [tldr](#tldr-examples)** when Figxit finds nothing to complete
+- **[tldr examples](#tldr-examples)** when no completions match
 - **zsh, bash, and fish**, in Ghostty, iTerm2, Terminal, Tern, tmux, and the terminals of VS Code, Cursor, Zed (experimental), and Herdr.app (experimental)
 
 ## Why it exists
@@ -48,38 +48,24 @@ Figxit uses the open source Fig specs for 700+ tools. Type a command and a space
 
 Specs also fill in live values: git branches after `git checkout `, hosts after `ssh `, files and folders where a command takes a path. Your git and gh aliases work too: `git co ` completes like `git checkout `. So do your shell aliases and fish abbreviations: with `alias k=kubectl`, `k get ` completes like `kubectl get `. For a shell function or anything else your shell doesn't list as an alias, add a line like `k=kubectl` to `~/.config/figxit/aliases`. The file takes the lines `alias` prints, its lines win over your shell's aliases, and edits apply right away.
 
-For a command without a spec, typing an explicit path such as `shfmt ./` lists files and folders. `../`, `~/`, and absolute paths also work.
-
-File arguments can also reuse paths typed earlier on the same line. In `mv ./Figxit.app/ /tmp/Figxit.app.tmp && mv /tmp/Fig`, Tab can complete `/tmp/Figxit.app.tmp` before the first `mv` has run.
-
-For `mv ./*`, Figxit offers one pattern per file extension, such as `./*.jpg`. Tab inserts the highlighted pattern and a space without running `mv`. You can then choose the destination.
-
-The Fig specs stopped updating in May 2025, so newer options can be missing, like `cargo build --artifact-dir`. [carapace completions](#carapace-completions) fill them in.
+Explicit paths like `shfmt ./` complete even without a spec. File arguments can reuse paths from earlier on the same line. In `mv ./*`, Tab can insert an extension pattern such as `./*.jpg`.
 
 ### Your own specs
 
-For a tool with no spec, or to replace one, put a Fig spec in `~/.config/figxit/specs/<command>.js`, for example `prlctl.js` for `prlctl`. It takes the format of [withfig/autocomplete](https://github.com/withfig/autocomplete), with the types in [index.d.ts](https://github.com/withfig/autocomplete-tools/blob/main/types/index.d.ts):
+Save a [Fig spec](https://github.com/withfig/autocomplete-tools/blob/main/types/index.d.ts) in `~/.config/figxit/specs/<command>.js`. For example, `prlctl.js` can list VM names after `prlctl start `:
 
 ```js
+const vms = {
+  script: ["prlctl", "list", "--all", "--output", "name", "--no-header"],
+  splitOn: "\n",
+};
 export default {
   name: "prlctl",
-  subcommands: [
-    {
-      name: "start",
-      description: "Start a VM",
-      args: {
-        name: "vm",
-        generators: {
-          script: ["prlctl", "list", "--all", "--output", "name", "--no-header"],
-          splitOn: "\n",
-        },
-      },
-    },
-  ],
+  subcommands: [{ name: "start", args: { name: "vm", generators: vms } }],
 };
 ```
 
-A spec there replaces the whole spec of that command, from carapace and from Fig. Edits apply at the next key. Figxit skips a file, or a folder, that someone other than you or root owns, or that others can write to.
+Your spec overrides carapace and Fig on the next keystroke. Keep the file and its directories owned by you or root and protected from other users' writes.
 
 ### Makefile targets and scripts
 
@@ -165,7 +151,7 @@ You need an Apple Silicon Mac with macOS 13 or later, and zsh, bash 5, or fish 4
 New versions install from the menu bar icon. If something looks off, run `figxit doctor`.
 
 To hide the menu bar icon, turn off **Show in menu bar** in Settings. Run `figxit open` to show it again and open Settings.
-Press **⌘W** to close the Settings window. Figxit keeps running in the background.
+**⌘W** closes Settings and leaves Figxit running.
 
 ## Keys
 
@@ -178,9 +164,7 @@ Press **⌘W** to close the Settings window. Figxit keeps running in the backgro
 
 When the list is closed, your keys work as before.
 
-For example, if you type `mv /path/source.jpg ./` and highlight `./existing.pdf` with Down, Enter submits `mv /path/source.jpg ./`. Only Tab inserts `./existing.pdf`.
-
-When nothing matches what you typed, the list shows near misses, like `status` for `git stauts`. Press Tab if you want the correction.
+For a typo like `git stauts`, Tab accepts the suggested `status`; Enter submits `git stauts`.
 
 After Esc, the shell waits to tell it apart from arrow keys: 400 ms in zsh, 500 ms in bash. Figxit sets this wait to 50 ms, unless you set your own `KEYTIMEOUT` (zsh) or `keyseq-timeout` (bash), or you have a key binding of two or more keys that starts with a letter, like `jk`.
 
@@ -206,41 +190,34 @@ figxit extras add aws     # download one
 figxit extras remove aws  # remove it
 ```
 
-Until you download one, typing `aws ` (or `az `, `gcloud `) shows a row to download it at the top of the list. Highlight the download row and press Tab to start the download. It stops showing after five times if you don't pick it.
+Typing `aws `, `az `, or `gcloud ` offers the missing download. Press Tab to install it. The prompt stops after five offers.
 
 ### carapace completions
 
-The Fig specs stopped updating in May 2025. [carapace](https://carapace.sh) supplies newer completions. In Settings > Extra completions, hover over the info icon beside carapace to see when Figxit uses it and how many commands it covers. Before installation, the count is an estimate. `figxit doctor` reports the installed count.
+The bundled Fig specs date to May 2025. [carapace](https://carapace.sh) adds newer flags and subcommands and fills gaps in argument completion. `figxit doctor` reports how many commands it covers.
 
-The tooltip uses the **Popup theme** setting. With **System** selected, it follows your Mac’s appearance.
 Once carapace is installed, **Check for Updates** checks its release without downloading anything. If it’s up to date, the row shows the installed version and disk usage again after three seconds. If a newer version is available, click **Update** to install it.
 
 ```bash
-figxit extras add carapace     # download carapace (20 MB) and write its completions
-figxit carapace check          # check for a new release without installing it
-figxit carapace update         # install the latest release if needed
-figxit extras remove carapace  # remove it
+figxit extras add carapace     # install (20 MB)
+figxit carapace check          # check only
+figxit carapace update         # install available updates
+figxit extras remove carapace
 ```
 
-Figxit merges carapace's subcommands, options, and descriptions into the Fig spec of the same command, keeps Fig's own value lists, and asks carapace for values Fig does not list. Nothing from the Fig spec is removed. Once a day it checks GitHub for a new carapace release and writes the completions again after an update.
-
-This carapace is Figxit's own copy in `~/.local/state/figxit/carapace`, apart from any carapace you install with brew. Figxit runs it by its path, with its own config and cache folders, so your carapace specs and overlays do not change Figxit's list, and Figxit never writes to your carapace's folders. The generated completions are in `~/.config/figxit/carapace-specs`. Your own specs in `~/.config/figxit/specs` still win over them.
+Figxit keeps its own carapace in `~/.local/state/figxit/carapace` and its generated specs in `~/.config/figxit/carapace-specs`. Your Homebrew installation, config and cache stay separate.
 
 ### tldr examples
 
-When Figxit finds nothing to complete, it lists the command's examples from [tldr-pages](https://tldr.sh). Type `xip` and the list shows `--expand path/to/file.xip`; type `tar x` and it shows the `tar x…` examples. Placeholders are dimmed. Tab inserts the example up to its first placeholder, so you type the file or value next. Enter still runs the line as you typed it.
-
-Examples follow shell aliases: if `ls` expands to `eza --group-directories-first`, Figxit shows examples for `eza` and keeps `ls` on the command line.
+If no completions match, Figxit shows [tldr examples](https://tldr.sh) for the resolved command. For `xip`, Tab on `--expand path/to/file.xip` inserts `--expand ` and leaves the dimmed filename for you to fill in.
 
 ```bash
-figxit extras add tldr      # download the English pages (3.4 MB)
-figxit tldr check           # check for updated pages without installing them
-figxit extras remove tldr   # remove them
+figxit extras add tldr      # install English pages (3.4 MB)
+figxit tldr check           # check only
+figxit extras remove tldr
 ```
 
-Figxit keeps its own copy of the pages in `~/.local/state/figxit/tldr`, apart from any tldr client you install, and never reads or changes that client's files. Pages for macOS come first, then the common ones, then Linux. Once a day Figxit compares the published checksum with its copy and downloads the pages again when they changed.
-
-In **Settings > Extra completions**, **Check for Updates** compares the installed English pages with the checksum from the official tldr-pages release. Click **Update** to download changed pages.
+Pages live in `~/.local/state/figxit/tldr`, separate from your tldr client. In **Settings > Extra completions**, **Check for Updates** checks the upstream checksum; **Update** downloads changed pages.
 
 ## Panes, editors, and Accessibility
 
@@ -257,13 +234,11 @@ These need Accessibility, and the list stays hidden without it:
 - a split of the terminal app, like Cmd+D in iTerm2 or Ghostty, with or without tmux
 - one tmux session attached in two splits (the list shows in the focused one)
 - the terminal in VS Code or Cursor, with or without tmux
-- Tern, whose shells sit in blocks next to its sidebar and agent panes
+- Tern, including blocks with Lenses
 
 To allow it, click **Allow…** in Figxit Setup or in Settings, then turn on Figxit in System Settings > Privacy & Security > Accessibility (called Device Control and Data Access in macOS 27). Figxit opens Setup the first time it finds one of these terminals without the permission, and `figxit doctor` shows the state.
 
 Figxit uses Accessibility to read the position and size of the focused text area, nothing else. It does not read the text, and it does not click or type. In editors built on Electron, like VS Code, it also turns on the accessibility tree the first time you type in the terminal, so the first list after the editor starts can be missing.
-
-In Tern, the list follows the cursor, also below output that Lenses redraw.
 
 Splits are tested in iTerm2 and Ghostty, and editor terminals in VS Code and Cursor. Other editors built on VS Code use the same terminal but are not tested yet.
 
@@ -309,8 +284,7 @@ Figxit makes these network requests, to figxit.com unless noted:
 
 - The daily update check, which reads one file. I count those checks and the app downloads by version and date, with no IP address and no identifier. You can turn the check off in Settings.
 - Extra completions, only the ones you download. When an app update changes one you have, the engine downloads the new version.
-- carapace, only after you download it: a daily check of carapace's latest GitHub release, and the download of a new release, both from github.com.
-- tldr pages, only after you download them: a daily check of the tldr-pages release on GitHub, and the download of changed pages, both from github.com.
+- After you install carapace or tldr, Figxit checks GitHub daily and downloads updates.
 
 Words from your history that look like secrets, such as a `--token` value or `API_KEY=...`, are not shown.
 
@@ -323,11 +297,11 @@ make test                  # unit tests
 make build                 # build dist/Figxit.app
 ```
 
-You need [Bun](https://bun.sh) and the Xcode command line tools. `make test` also runs the Swift tests of the app, which need the full Xcode for XCTest.
+Builds need [Bun](https://bun.sh) and the Xcode command line tools. The Swift tests also need full Xcode.
 
 ## Credits
 
-Completion specs from [withfig/autocomplete](https://github.com/withfig/autocomplete) (MIT). Current completions from [carapace-bin](https://github.com/carapace-sh/carapace-bin) (MIT), downloaded on request and not bundled. Command examples from [tldr-pages](https://github.com/tldr-pages/tldr) (CC BY 4.0), downloaded on request and not bundled. Tool icons from [Simple Icons](https://simpleicons.org) (CC0), and the logos belong to their owners. Updates by [Sparkle](https://sparkle-project.org) (MIT).
+Completion specs: [withfig/autocomplete](https://github.com/withfig/autocomplete) (MIT) and [carapace-bin](https://github.com/carapace-sh/carapace-bin) (MIT). Examples: [tldr-pages](https://github.com/tldr-pages/tldr) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). Tool icons from [Simple Icons](https://simpleicons.org) (CC0), and the logos belong to their owners. Updates by [Sparkle](https://sparkle-project.org) (MIT).
 
 Figxit is not affiliated with Fig, Amazon, or Kiro.
 

@@ -582,6 +582,21 @@ describe("commands", () => {
     expect(complete?.items.map((i) => [i.label, i.run === true])).toEqual([["ls", true], ["lsof", false]]);
   });
 
+  test("an exact shell alias above longer command names shows its resolved arguments without replacing the name", async () => {
+    const cwd = project({});
+    const history = historyOf([["listing", cwd], ["listing", cwd]]);
+    const aliases = parseAliases("l=ll --git\nll=eza -lah --group-directories-first");
+    const rows = (await suggest("l", 1, cwd, history, NOW, aliases))!.items;
+    expect(rows.map((row) => row.label)).toEqual(["l", "listing"]);
+    expect(rows[0]).toMatchObject({ run: true, detail: "alias → eza -lah --group-directories-first --git" });
+    expect(rows[0]!.insert).toBeUndefined();
+    aliases.set("l", "viewer 'My Notes'");
+    expect((await suggest("l", 1, cwd, history, NOW, aliases))?.items[0]?.detail).toBe("alias → viewer My\\ Notes");
+    expect((await suggest("\\l", 2, cwd, history, NOW, aliases))?.items.map((row) => row.label)).toEqual(["listing"]);
+    aliases.set("l", "viewer --token example-value");
+    expect((await suggest("l", 1, cwd, history, NOW, aliases))?.items[0]?.detail).toBe("alias");
+  });
+
   test("a complete command with subcommands shows them before the space", async () => {
     const cwd = project({ "notes.txt": "" });
     registerSpec("craft", {
@@ -629,8 +644,9 @@ describe("commands", () => {
     const partial = await suggest("box p", 5, "/", historyOf([]), NOW);
     expect(partial?.items.map((i) => i.label).sort()).toEqual(["pause", "prune", "ps", "psql"]);
     expect(partial?.items.every((i) => i.pick && !i.run)).toBe(true);
-    const complete = await suggest("box ps", 6, "/", historyOf([]), NOW);
+    const complete = await suggest("box ps", 6, "/", historyOf([]), NOW, parseAliases("ps=unrelated"));
     expect(complete?.items.map((i) => [i.label, i.run === true])).toEqual([["ps", true], ["psql", false]]);
+    expect(complete?.items[0]?.detail).toBe("Run");
     expect(await suggest("box cps", 7, "/", historyOf([]), NOW)).toBeNull();
     expect(await suggest("box exec", 8, "/", historyOf([]), NOW)).toBeNull();
     expect(await suggest("box prune", 9, "/", historyOf([]), NOW)).toBeNull();
