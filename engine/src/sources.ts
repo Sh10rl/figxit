@@ -17,6 +17,8 @@ export interface Candidate {
   likely?: boolean;
   matched?: boolean;
   download?: string;
+  /** Label ranges drawn dimmed, as [start, length] in UTF-16 units: the placeholders of an example. */
+  dim?: [number, number][];
 }
 
 export interface SourceResult {

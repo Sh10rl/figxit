@@ -215,16 +215,32 @@ final class ListView: NSView {
             drawIcon(item, in: row)
             let labelColor: NSColor = active ? .white : .labelColor
             let detailColor: NSColor = active ? NSColor.white.withAlphaComponent(0.8) : Self.detailColor
-            let label = NSAttributedString(string: item.label, attributes: [.font: metrics.labelFont, .foregroundColor: labelColor])
-            let labelSize = label.size()
-            label.draw(at: NSPoint(x: row.minX + metrics.labelOffset, y: row.midY - labelSize.height / 2))
+            let label = NSMutableAttributedString(string: item.label, attributes: [.font: metrics.labelFont, .foregroundColor: labelColor])
+            let dimColor: NSColor = active ? NSColor.white.withAlphaComponent(0.6) : Self.detailColor
+            for range in item.dim ?? [] where range.count == 2 && range[0] >= 0 && range[1] > 0 && range[0] + range[1] <= label.length {
+                label.addAttribute(.foregroundColor, value: dimColor, range: NSRange(location: range[0], length: range[1]))
+            }
+            let labelX = row.minX + metrics.labelOffset
+            let right = row.maxX - 10
+            let labelWidth = min(label.size().width, right - labelX)
+            drawLine(label, x: labelX, width: labelWidth, in: row)
             if let text = item.detail {
                 let detail = NSAttributedString(string: text, attributes: [.font: metrics.detailFont, .foregroundColor: detailColor])
-                let size = detail.size()
-                let x = max(row.minX + metrics.labelOffset + labelSize.width + metrics.detailGap, row.maxX - 10 - size.width)
-                detail.draw(at: NSPoint(x: x, y: row.midY - size.height / 2))
+                let start = labelX + labelWidth + metrics.detailGap
+                let width = min(detail.size().width, right - start)
+                // Right-aligned when it fits; cut with an ellipsis when the label leaves too little room.
+                if width >= 24 { drawLine(detail, x: right - width, width: width, in: row) }
             }
         }
+    }
+
+    private func drawLine(_ text: NSAttributedString, x: CGFloat, width: CGFloat, in row: NSRect) {
+        let line = NSMutableAttributedString(attributedString: text)
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        line.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: line.length))
+        let height = line.size().height
+        line.draw(with: NSRect(x: x, y: row.midY - height / 2, width: width, height: height), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
     }
 }
 

@@ -206,6 +206,24 @@ enum Install {
         (stoppedFlag as NSString).deletingLastPathComponent + "/carapace-offered"
     }
 
+    /// Figxit's own tldr pages, apart from any tldr client the user installed.
+    static var tldrInstalled: Bool {
+        let home = ProcessInfo.processInfo.environment["FIGXIT_TLDR_HOME"]
+            ?? (stoppedFlag as NSString).deletingLastPathComponent + "/tldr"
+        return FileManager.default.fileExists(atPath: home + "/pages.json")
+    }
+
+    /// Set once Figxit has offered the tldr pages, so that offer also opens the setup window one time.
+    static var tldrOfferedFlag: String {
+        (stoppedFlag as NSString).deletingLastPathComponent + "/tldr-offered"
+    }
+
+    /// Creates the flag and returns true the first time, false once it exists.
+    static func offerOnce(_ flag: String) -> Bool {
+        guard !FileManager.default.fileExists(atPath: flag) else { return false }
+        return FileManager.default.createFile(atPath: flag, contents: nil)
+    }
+
     static var engineRunning: Bool {
         SocketServer(path: engineSocket) { _ in nil }.alreadyRunning()
     }
@@ -295,6 +313,7 @@ enum Checks {
                   status: history.map { $0 ? "Connected" : "No database" } ?? (running ? "Checking…" : "Not checked"),
                   level: history == true ? .ok : .off),
             carapace(),
+            tldr(),
         ]
     }
 
@@ -315,6 +334,20 @@ enum Checks {
                      status: carapaceBusy ? "Downloading" : version != nil ? "Installed" : "Not installed",
                      level: version != nil ? .ok : .off,
                      action: version != nil || carapaceBusy ? nil : ("Download", #selector(SetupWindow.installCarapace)))
+    }
+
+    static var tldrBusy = false
+
+    static func tldr() -> Check {
+        let installed = Install.tldrInstalled
+        let detail = tldrBusy ? "Downloading pages…"
+            : installed ? "Shows command examples when Figxit finds nothing to complete."
+            : "Optional. Shows command examples when Figxit finds nothing to complete. 3.4 MB download."
+        return Check(icon: "sf:text.book.closed.fill", tint: "7C3AED", title: "tldr examples",
+                     detail: detail,
+                     status: tldrBusy ? "Downloading" : installed ? "Installed" : "Not installed",
+                     level: installed ? .ok : .off,
+                     action: installed || tldrBusy ? nil : ("Download", #selector(SetupWindow.installTldr)))
     }
 }
 
@@ -662,15 +695,23 @@ final class SetupWindow: NSObject {
     }
 
     @objc func installCarapace() {
-        Checks.carapaceBusy = true
+        download("carapace") { Checks.carapaceBusy = $0 }
+    }
+
+    @objc func installTldr() {
+        download("tldr") { Checks.tldrBusy = $0 }
+    }
+
+    private func download(_ name: String, busy: @escaping (Bool) -> Void) {
+        busy(true)
         reload()
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = SettingsWindow.runEngine(["extras", "add", "carapace"])
+            let result = SettingsWindow.runEngine(["extras", "add", name])
             DispatchQueue.main.async { [weak self] in
-                Checks.carapaceBusy = false
+                busy(false)
                 if !result.ok {
                     let message = result.error.hasPrefix("figxit: ") ? String(result.error.dropFirst(8)) : result.error
-                    self?.status.stringValue = "carapace: \(message)"
+                    self?.status.stringValue = "\(name): \(message)"
                 }
                 self?.reload()
             }
@@ -802,13 +843,16 @@ final class StatusController: NSObject, NSMenuDelegate {
 
     func showSetup(onlyIfNeeded: Bool) {
         if onlyIfNeeded && Checks.ready {
-            // Set up already: open once more only to offer carapace, and never again after that.
-            guard Install.carapaceVersion == nil, !FileManager.default.fileExists(atPath: Install.carapaceOfferedFlag) else { return }
-            FileManager.default.createFile(atPath: Install.carapaceOfferedFlag, contents: nil)
-            setup.show(note: "New: Figxit can keep completions current with carapace. Click Download on carapace completions.")
+            // Set up already: open once more for each download Figxit has not offered yet.
+            if Install.carapaceVersion == nil, Install.offerOnce(Install.carapaceOfferedFlag) {
+                setup.show(note: "New: Figxit can keep completions current with carapace. Click Download on carapace completions.")
+            } else if !Install.tldrInstalled, Install.offerOnce(Install.tldrOfferedFlag) {
+                setup.show(note: "New: Figxit can show tldr examples when it finds nothing to complete. Click Download on tldr examples.")
+            }
             return
         }
-        FileManager.default.createFile(atPath: Install.carapaceOfferedFlag, contents: nil)
+        _ = Install.offerOnce(Install.carapaceOfferedFlag)
+        _ = Install.offerOnce(Install.tldrOfferedFlag)
         setup.show()
     }
 

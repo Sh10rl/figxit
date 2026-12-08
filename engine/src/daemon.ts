@@ -10,6 +10,7 @@ import { aliasesFor, shellAliases, sweepAliases } from "./aliases";
 import { ENGINE_SOCK, SHELL_ALIASES } from "./paths";
 import type { Candidate } from "./sources";
 import { suggest, type Suggestion } from "./suggest";
+import { updateTldr } from "./tldr";
 
 const SOCK = ENGINE_SOCK;
 const SEP = "\x1f";
@@ -168,7 +169,7 @@ function follow(s: Session) {
 function render(s: Session) {
   if (!s.anchor || s.items.length === 0) return;
   follow(s);
-  const items = s.items.slice(s.scroll, s.scroll + VISIBLE).map(({ label, detail, icon, tint }) => ({ label, detail, icon, tint }));
+  const items = s.items.slice(s.scroll, s.scroll + VISIBLE).map(({ label, detail, icon, tint, dim }) => ({ label, detail, icon, tint, dim }));
   helper.send({ cmd: "show", grid: s.anchor, caret: s.width - s.lead, items, selected: chosen(s, s.items[s.selected]) ? s.selected - s.scroll : -1 });
   setVisible(s, true);
   s.fresh = true;
@@ -470,7 +471,11 @@ export async function daemon() {
   setInterval(checkFocus, FOCUS_MS);
   setInterval(refreshHistory, 10_000);
   updateExtras();
-  // Checks at most once a day itself; the hourly tick only catches a daemon that stays up for days.
+  // Both check at most once a day themselves; the hourly tick only catches a daemon that stays up for days.
   updateCarapace();
-  setInterval(() => updateCarapace(), 3_600_000);
+  updateTldr();
+  setInterval(() => {
+    updateCarapace();
+    updateTldr();
+  }, 3_600_000);
 }

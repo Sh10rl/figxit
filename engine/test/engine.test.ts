@@ -2,6 +2,7 @@ process.env.FIGXIT_SPECS = "off";
 process.env.FIGXIT_USER_SPECS = "/nonexistent/figxit-user-specs";
 process.env.FIGXIT_CARAPACE_SPECS = "/nonexistent/figxit-carapace-specs";
 process.env.FIGXIT_USER_ALIASES = "/nonexistent/figxit-user-aliases";
+process.env.FIGXIT_TLDR_HOME = "/nonexistent/figxit-tldr";
 
 import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
@@ -1930,5 +1931,33 @@ describe("option values after =", () => {
     expect(listed).toContain("--style=numbers,grid");
     expect(listed).not.toContain("--style=numbers,numbers");
     expect(await labels("bat --style ")).toContain("numbers");
+  });
+});
+
+describe("file filters in a spec", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "figxit-xip-"));
+  for (const name of ["Xcode_27.2.xip", "notes.pdf", "readme.txt"]) writeFileSync(join(cwd, name), "");
+  mkdirSync(join(cwd, "sub"));
+  const labels = async (buffer: string) => (await suggest(buffer, buffer.length, cwd, historyOf([]), NOW))?.items.map((i) => i.label);
+
+  test("xip -x, which xip's getopt takes for --expand, lists .xip archives above folders and nothing else", async () => {
+    expect(await labels("xip -x ")).toEqual(["Xcode_27.2.xip", "sub/"]);
+    expect(await labels("xip --expand ")).toEqual(["Xcode_27.2.xip", "sub/"]);
+    expect(await labels("xip -x ./")).toEqual(["./Xcode_27.2.xip", "./sub/"]);
+  });
+
+  test("filterTemplateSuggestions priorities move kept files up", async () => {
+    registerSpec("prio", {
+      name: "prio",
+      args: {
+        name: "file",
+        generators: {
+          template: "filepaths",
+          filterTemplateSuggestions: (paths: { name: string }[]) =>
+            paths.filter(({ name }) => !name.endsWith("/")).map((path) => ({ ...path, priority: path.name.endsWith(".txt") ? 90 : 50 })),
+        },
+      },
+    });
+    expect(await labels("prio ")).toEqual(["readme.txt", "notes.pdf", "Xcode_27.2.xip"]);
   });
 });

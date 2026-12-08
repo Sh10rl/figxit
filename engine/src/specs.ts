@@ -26,10 +26,14 @@ export interface Position {
   repeated: boolean;
 }
 
+export type TemplateFilter = (paths: { name: string; type: "file" | "folder" }[]) => unknown;
+
 export interface Emitted {
   statics: Candidate[];
   generators: Spec[];
   templates: Set<Template>;
+  /** Fig's filterTemplateSuggestions of the template generators, like keeping only *.json files. */
+  filters: TemplateFilter[];
 }
 
 const MAX_DETAIL = 64;
@@ -346,7 +350,7 @@ function optionCandidate(option: Spec, prefix: string): Candidate | null {
 }
 
 export function emit(position: Position, prefix: string): Emitted {
-  const out: Emitted = { statics: [], generators: [], templates: new Set() };
+  const out: Emitted = { statics: [], generators: [], templates: new Set(), filters: [] };
   const brand = commandIcon(position.command) ?? ICONS.command;
   const push = (candidate: Candidate | null) => {
     if (candidate) out.statics.push(candidate);
@@ -361,8 +365,10 @@ export function emit(position: Position, prefix: string): Emitted {
     for (const suggestion of list<Spec | string>(arg.suggestions)) push(toCandidate(suggestion, brand, label));
     addTemplates(arg.template);
     for (const generator of list<Spec>(arg.generators)) {
-      if (generator.template) addTemplates(generator.template);
-      else if (!arg.debounce) out.generators.push(generator);
+      if (generator.template) {
+        addTemplates(generator.template);
+        if (typeof generator.filterTemplateSuggestions === "function") out.filters.push(generator.filterTemplateSuggestions);
+      } else if (!arg.debounce) out.generators.push(generator);
     }
   };
 

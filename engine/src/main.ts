@@ -4,7 +4,8 @@ import { dirname, join } from "node:path";
 import { version } from "../package.json";
 import { carapaceStatus, checkCarapaceUpdate, installCarapace, removeCarapace, updateCarapace } from "./carapace";
 import { atuinDb } from "./history";
-import { appPath, atuinPaths, bundlePath, carapaceHome, ENGINE_SOCK, fileProblem, HELPER_SOCK, specsDir, userAliasesFile, userSpecsDir } from "./paths";
+import { appPath, atuinPaths, bundlePath, carapaceHome, ENGINE_SOCK, fileProblem, HELPER_SOCK, specsDir, tldrHome, userAliasesFile, userSpecsDir } from "./paths";
+import { installTldr, removeTldr, tldrStatus } from "./tldr";
 
 const HELP = `figxit ${version}
 
@@ -14,7 +15,7 @@ Usage:
   figxit open        Show the menu bar icon and open Settings
   figxit stop        Stop them
   figxit doctor      Check the installation
-  figxit extras      List the extra completions you can download, like aws and carapace
+  figxit extras      List the extra completions you can download, like aws, carapace and tldr
   figxit extras add aws     Download one. Also: extras remove aws
   figxit carapace check     Check for a new carapace without installing it
   figxit carapace update    Check for a new carapace now and write its completions again
@@ -291,6 +292,7 @@ async function doctor(fromApp: boolean, json: boolean): Promise<number> {
     [engineRunning, "engine", ENGINE_SOCK],
     [specCount > 0, "completion specs", specs ? `${specCount} in ${specs}` : "not found"],
     carapaceCheck(),
+    tldrCheck(),
     ...userFileRows(),
     [atuin !== null, "atuin history", historyDetail],
     [shells > 0, "shells connected", shells > 0 ? String(shells) : `none, run ${login.reload} in each open terminal`],
@@ -310,7 +312,7 @@ async function doctor(fromApp: boolean, json: boolean): Promise<number> {
   if (access !== null) checks.push([access, "accessibility", accessDetail(access, splitSeen)]);
   if (!fromApp) checks.push(...shell);
   if (json) {
-    const optional = new Set(["atuin history", "carapace", "tmux", ...(splitSeen ? [] : ["accessibility"]), ...Object.keys(SHELLS)]);
+    const optional = new Set(["atuin history", "carapace", "tldr", "tmux", ...(splitSeen ? [] : ["accessibility"]), ...Object.keys(SHELLS)]);
     console.log(JSON.stringify(checks.map(([ok, name, detail]) => ({ level: ok ? "ok" : ok !== null && optional.has(name) ? "off" : "bad", name, detail }))));
     return 0;
   }
@@ -335,13 +337,20 @@ async function extrasCommand(args: string[]): Promise<number> {
       return 1;
     }
     let error: string | null = null;
-    if (name !== "carapace") error = action === "add" ? await addExtra(name) : removeExtra(name);
-    else if (action === "add") error = await installCarapace();
-    else removeCarapace();
+    if (name === "carapace") {
+      if (action === "add") error = await installCarapace();
+      else removeCarapace();
+    } else if (name === "tldr") {
+      if (action === "add") error = await installTldr();
+      else removeTldr();
+    } else {
+      error = action === "add" ? await addExtra(name) : removeExtra(name);
+    }
     if (error) console.error(`figxit: ${error}`);
     return error ? 1 : 0;
   }
   const carapace = carapaceStatus();
+  const tldr = tldrStatus();
   const coverage = !carapace.installed ? "It offers completions for about 1,000 commands."
     : carapace.commands > 0 ? `This installation covers ${commandCount(carapace.commands)}.`
     : "This installation has no recorded command count.";
@@ -356,10 +365,21 @@ async function extrasCommand(args: string[]): Promise<number> {
       note: carapace.installed && carapace.version ? `v${carapace.version}` : undefined,
       info: `Figxit uses carapace when its built-in suggestions are incomplete. ${coverage}`,
     },
+    {
+      name: "tldr",
+      title: "tldr",
+      state: !tldr.installed ? "missing" : tldr.outdated ? "outdated" : "installed",
+      bytes: tldr.bytes,
+      size: tldr.size,
+      note: tldr.updated ? `Pages of ${tldr.updated}` : undefined,
+      info: `When Figxit finds nothing to complete, it shows examples from tldr-pages (CC BY 4.0). ${
+        tldr.pages > 0 ? `This download covers ${commandCount(tldr.pages)}.` : "The English pages cover about 7,000 commands."
+      }`,
+    },
   ];
   if (action === "--json") {
-    const { brandIcon } = await import("./brands");
-    const fallback = (name: string) => ({ icon: "sf:cloud.fill", tint: name === "az" ? "0078D4" : "FF9900" });
+    const { brandIcon, ICONS } = await import("./brands");
+    const fallback = (name: string) => (name === "tldr" ? ICONS.example : { icon: "sf:cloud.fill", tint: name === "az" ? "0078D4" : "FF9900" });
     const rows = list.map(({ name, title, state, bytes, size, note, info }) => ({ name, title, state, bytes, size, note, info, ...(brandIcon(name) ?? fallback(name)) }));
     console.log(JSON.stringify(rows));
     return 0;
@@ -374,6 +394,11 @@ function carapaceCheck(): [boolean | null, string, string] {
   const { installed, version, commands } = carapaceStatus();
   const coverage = commands > 0 ? `Generated completions for ${commandCount(commands)}` : "No generated completions recorded";
   return [installed, "carapace", installed ? `${version ? `v${version} · ` : ""}${coverage}. Installed in ${carapaceHome()}` : "optional, figxit extras add carapace"];
+}
+
+function tldrCheck(): [boolean | null, string, string] {
+  const { installed, updated, pages } = tldrStatus();
+  return [installed, "tldr", installed ? `${commandCount(pages)}, pages of ${updated ?? "an unknown date"}. Installed in ${tldrHome()}` : "optional, figxit extras add tldr"];
 }
 
 async function carapaceCommand(args: string[]): Promise<number> {

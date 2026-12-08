@@ -49,6 +49,11 @@ export function carapaceHome(): string {
   return process.env.FIGXIT_CARAPACE_HOME ?? join(STATE, "carapace");
 }
 
+/** Figxit's own tldr pages, apart from any tldr client the user installed. */
+export function tldrHome(): string {
+  return process.env.FIGXIT_TLDR_HOME ?? join(STATE, "tldr");
+}
+
 export function userAliasesFile(): string {
   return process.env.FIGXIT_USER_ALIASES ?? join(configDir(), "aliases");
 }

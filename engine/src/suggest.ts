@@ -4,7 +4,8 @@ import { CARAPACE_GENERATOR } from "./carapace";
 import { escapePath, fileCandidates, lookup, pathExists, queryHead, suffixCandidates, type GenContext, type Lookup, type SuffixGlob } from "./generators";
 import type { History } from "./history";
 import { projectCandidates, repoRoot, type Candidate } from "./sources";
-import { commandIcon, emit, list, loadSpec, locate, toCandidate, type Emitted, type Spec } from "./specs";
+import { commandIcon, emit, list, loadSpec, locate, toCandidate, type Emitted, type Spec, type TemplateFilter } from "./specs";
+import { tldrExamples } from "./tldr";
 import { commandWords, keyword, RESERVED, scan } from "./tokenize";
 import { CAUTION, cautious } from "./verbs";
 
@@ -117,7 +118,7 @@ function suffixGlob(word: string, raw: string): SuffixGlob | null {
 }
 
 // A path named before && can be the result of a command that hasn't run yet.
-function addLinePaths(files: Candidate[], segments: string[][], prefix: string, foldersOnly: boolean) {
+function addLinePaths(files: Candidate[], segments: string[][], prefix: string, foldersOnly: boolean, addNew: boolean) {
   const slash = prefix.lastIndexOf("/") + 1;
   const dir = prefix.slice(0, slash);
   const base = fold(prefix.slice(slash));
@@ -143,11 +144,35 @@ function addLinePaths(files: Candidate[], segments: string[][], prefix: string, 
     file.score = mention.score;
     mentions.delete(key);
   }
+  if (!addNew) return;
   for (const { label, score } of mentions.values()) {
     const folder = label.endsWith("/");
     if (foldersOnly && !folder) continue;
     files.push({ label, score, detail: "path from this line", insert: escapePath(label) + (folder ? "" : " "), ...(folder ? ICONS.folder : ICONS.file) });
   }
+}
+
+// Fig's filterTemplateSuggestions gets the files as { name, type } and returns the ones to keep,
+// each with an optional priority (50 is the default) that moves it up or down.
+function templateFilter(filters: TemplateFilter[]): ((files: Candidate[]) => Candidate[]) | undefined {
+  if (filters.length === 0) return undefined;
+  return (files) => {
+    for (const filter of filters) {
+      const given = files.map((file) => ({ name: file.label, type: file.icon === ICONS.folder.icon ? ("folder" as const) : ("file" as const), file }));
+      let kept: unknown;
+      try {
+        kept = filter(given);
+      } catch {
+        continue;
+      }
+      if (!Array.isArray(kept)) continue;
+      files = kept.flatMap((entry: { file?: Candidate; priority?: unknown } | null) => {
+        if (!entry?.file) return [];
+        return [typeof entry.priority === "number" ? { ...entry.file, score: entry.file.score + (entry.priority - 50) / 100 } : entry.file];
+      });
+    }
+    return files;
+  };
 }
 
 function iconFor(label: string, depth: number, command: string | undefined): Icon {
@@ -165,6 +190,40 @@ export async function suggest(
   cwd: string,
   history: History,
   now = Date.now(),
+  aliases?: Aliases,
+): Promise<Result> {
+  const result = await completions(buffer, cursor, cwd, history, now, aliases);
+  // When Figxit finds nothing, the command's tldr examples fill the list.
+  const fallback = (list: Suggestion | null) => list ?? examples(buffer, cursor, aliases);
+  return result.more ? { now: result.now, more: result.more.then(fallback) } : { now: fallback(result.now), more: null };
+}
+
+function examples(buffer: string, cursor: number, aliases?: Aliases): Suggestion | null {
+  const after = buffer[cursor];
+  if (after !== undefined && after !== " " && after !== "\n") return null;
+  const parsed = scan(buffer.slice(0, cursor));
+  if (parsed.quoted) return null;
+  const words = commandWords(parsed.segments[parsed.segments.length - 1]!);
+  if (words.length === 0) {
+    // Right after the command name: a Run row, then every example from the space on.
+    const name = parsed.prefix;
+    if (!COMMAND.test(name) || keyword(name)) return null;
+    const rows = tldrExamples(name, [name], "", true);
+    if (rows.length === 0) return null;
+    const run: Candidate = { label: name, detail: "Run", score: 0, icon: "sf:return", tint: "3A3A3C", run: true };
+    return { items: [run, ...rows].slice(0, MAX_ITEMS), remove: 0, tokenStart: cursor, lead: 1 };
+  }
+  const expanded = expandCommandWords(words, aliases);
+  const rows = tldrExamples(expanded[0], expanded, parsed.prefix);
+  return rows.length ? { items: rows.slice(0, MAX_ITEMS), remove: cursor - parsed.tokenStart, tokenStart: parsed.tokenStart } : null;
+}
+
+async function completions(
+  buffer: string,
+  cursor: number,
+  cwd: string,
+  history: History,
+  now: number,
   aliases?: Aliases,
 ): Promise<Result> {
   const base = await inside(await complete(buffer, cursor, cwd, history, now, aliases), buffer, cursor, cwd, history, now, aliases);
@@ -292,8 +351,10 @@ async function complete(
   if (emitted && !project.authoritative) {
     if (emitted.templates.size > 0) {
       const foldersOnly = !emitted.templates.has("filepaths");
-      files = fileCandidates(valuePrefix, cwd, foldersOnly, matchScore);
-      if (parsed.segments.length > 1 && valuePrefix !== "") addLinePaths(files, parsed.segments, valuePrefix, foldersOnly);
+      const keep = templateFilter(emitted.filters);
+      files = fileCandidates(valuePrefix, cwd, foldersOnly, matchScore, keep);
+      // A spec that filters its files gets no extra paths from the line, only a lift for the kept ones.
+      if (parsed.segments.length > 1 && valuePrefix !== "") addLinePaths(files, parsed.segments, valuePrefix, foldersOnly, !keep);
     }
     if (project.candidates.length === 0) {
       const plain = ![...valueWords, valuePrefix].some((word) => SHELL.test(word) || BARE.test(word));

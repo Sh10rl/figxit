@@ -18,6 +18,7 @@ Free and open source. No account, no AI chat, no telemetry.
 - **Red icons for production** targets, scripts, and hosts
 - **Your aliases**: `k get ` completes like `kubectl get `, and `git co ` like `git checkout `
 - **zoxide**: `z rack` lists the folders `z` would jump to
+- **Examples from [tldr](#tldr-examples)** when Figxit finds nothing to complete
 - **zsh, bash, and fish**, in Ghostty, iTerm2, Terminal, Tern, tmux, and the terminals of VS Code, Cursor, Zed (experimental), and Herdr.app (experimental)
 
 ## Why it exists
@@ -225,6 +226,17 @@ Figxit merges carapace's subcommands, options, and descriptions into the Fig spe
 
 This carapace is Figxit's own copy in `~/.local/state/figxit/carapace`, apart from any carapace you install with brew. Figxit runs it by its path, with its own config and cache folders, so your carapace specs and overlays do not change Figxit's list, and Figxit never writes to your carapace's folders. The generated completions are in `~/.config/figxit/carapace-specs`. Your own specs in `~/.config/figxit/specs` still win over them.
 
+### tldr examples
+
+When Figxit finds nothing to complete, it lists the command's examples from [tldr-pages](https://tldr.sh). Type `xip` and the list shows `--expand path/to/file.xip`; type `tar x` and it shows the `tar x…` examples. Placeholders are dimmed. Tab inserts the example up to its first placeholder, so you type the file or value next. Enter still runs the line as you typed it.
+
+```bash
+figxit extras add tldr      # download the English pages (3.4 MB)
+figxit extras remove tldr   # remove them
+```
+
+Figxit keeps its own copy of the pages in `~/.local/state/figxit/tldr`, apart from any tldr client you install, and never reads or changes that client's files. Pages for macOS come first, then the common ones, then Linux. Once a day Figxit compares the published checksum with its copy and downloads the pages again when they changed.
+
 ## Panes, editors, and Accessibility
 
 To place the list, Figxit needs to know where the text area of your terminal is on screen. Without Accessibility, macOS only tells it where the window is. That is enough when one shell fills the window, but not when the window has more than one text area.
@@ -293,6 +305,7 @@ Figxit makes these network requests, to figxit.com unless noted:
 - The daily update check, which reads one file. I count those checks and the app downloads by version and date, with no IP address and no identifier. You can turn the check off in Settings.
 - Extra completions, only the ones you download. When an app update changes one you have, the engine downloads the new version.
 - carapace, only after you download it: a daily check of carapace's latest GitHub release, and the download of a new release, both from github.com.
+- tldr pages, only after you download them: a daily check of the tldr-pages release on GitHub, and the download of changed pages, both from github.com.
 
 Words from your history that look like secrets, such as a `--token` value or `API_KEY=...`, are not shown.
 
@@ -309,7 +322,7 @@ You need [Bun](https://bun.sh) and the Xcode command line tools. `make test` als
 
 ## Credits
 
-Completion specs from [withfig/autocomplete](https://github.com/withfig/autocomplete) (MIT). Current completions from [carapace-bin](https://github.com/carapace-sh/carapace-bin) (MIT), downloaded on request and not bundled. Tool icons from [Simple Icons](https://simpleicons.org) (CC0), and the logos belong to their owners. Updates by [Sparkle](https://sparkle-project.org) (MIT).
+Completion specs from [withfig/autocomplete](https://github.com/withfig/autocomplete) (MIT). Current completions from [carapace-bin](https://github.com/carapace-sh/carapace-bin) (MIT), downloaded on request and not bundled. Command examples from [tldr-pages](https://github.com/tldr-pages/tldr) (CC BY 4.0), downloaded on request and not bundled. Tool icons from [Simple Icons](https://simpleicons.org) (CC0), and the logos belong to their owners. Updates by [Sparkle](https://sparkle-project.org) (MIT).
 
 Figxit is not affiliated with Fig, Amazon, or Kiro.
 

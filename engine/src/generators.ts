@@ -284,7 +284,14 @@ export function suffixCandidates(glob: SuffixGlob, cwd: string, limit: number): 
   return rows;
 }
 
-export function fileCandidates(prefix: string, cwd: string, foldersOnly: boolean, score: (label: string, prefix: string) => number): Candidate[] {
+/** `keep` filters the whole folder before the MAX_FILES cut, so a kept name is never cut away. */
+export function fileCandidates(
+  prefix: string,
+  cwd: string,
+  foldersOnly: boolean,
+  score: (label: string, prefix: string) => number,
+  keep?: (files: Candidate[]) => Candidate[],
+): Candidate[] {
   const slash = prefix.lastIndexOf("/");
   const dirPart = prefix.slice(0, slash + 1);
   const base = prefix.slice(slash + 1);
@@ -297,7 +304,7 @@ export function fileCandidates(prefix: string, cwd: string, foldersOnly: boolean
   });
   const out: Candidate[] = [];
   for (const [, entry] of matches.sort((a, b) => b[0] - a[0])) {
-    if (out.length >= MAX_FILES) break;
+    if (!keep && out.length >= MAX_FILES) break;
     let folder = entry.isDirectory();
     if (entry.isSymbolicLink()) {
       try {
@@ -314,5 +321,5 @@ export function fileCandidates(prefix: string, cwd: string, foldersOnly: boolean
       ...(folder ? ICONS.folder : ICONS.file),
     });
   }
-  return out;
+  return keep ? keep(out).slice(0, MAX_FILES) : out;
 }

@@ -18,6 +18,8 @@ struct Item: Decodable {
     let detail: String?
     let icon: String?
     let tint: String?
+    /// Label ranges drawn dimmed, as [start, length] in UTF-16 units, like the placeholders of an example.
+    let dim: [[Int]]?
 }
 
 struct Request: Decodable {

@@ -18,6 +18,7 @@ export const ICONS = {
   script: { icon: "sf:play.fill", tint: "16A34A" },
   branch: { icon: "sf:arrow.triangle.branch", tint: "F05032" },
   tag: { icon: "sf:tag.fill", tint: "0D9488" },
+  example: { icon: "sf:text.book.closed.fill", tint: "7C3AED" },
 } satisfies Record<string, Icon>;
 
 export function brandIcon(command: string | undefined): Icon | null {
