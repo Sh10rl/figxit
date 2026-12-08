@@ -6,6 +6,7 @@ import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parseAliases } from "../src/aliases";
 import { History } from "../src/history";
 import { registerSpec } from "../src/specs";
 import { suggest as suggestAsync } from "../src/suggest";
@@ -27,8 +28,8 @@ function pages(name: string, entries: Record<string, [string, string][]>): strin
   return home;
 }
 
-async function list(buffer: string) {
-  const result = await suggestAsync(buffer, buffer.length, "/", new History("/nonexistent"), 0);
+async function list(buffer: string, aliases?: ReadonlyMap<string, string>) {
+  const result = await suggestAsync(buffer, buffer.length, "/", new History("/nonexistent"), 0, aliases);
   return result.more ? await result.more : result.now;
 }
 
@@ -104,6 +105,37 @@ describe("examples when nothing is found", () => {
     expect((await list("ytool "))!.items.map((item) => item.label)).toEqual(["start"]);
     expect((await list("ztool "))!.items.map((item) => item.label)).toEqual(["run file"]);
     expect((await list("ztool --f"))!.items.map((item) => item.label)).toEqual(["--flag"]);
+  });
+
+  test("ls aliased to eza uses eza examples and keeps the alias on the command line", async () => {
+    pages("ls-alias", {
+      ls: [["Only directories", "ls {{[-d|--directory]}} */"]],
+      eza: [["One per line", "eza --oneline"], ["List all in long format", "eza {{[-al|--all --long]}}"]],
+    });
+    const aliases = parseAliases("ls=eza --group-directories-first\nl=ls");
+    for (const name of ["ls", "l"]) {
+      const found = (await list(name, aliases))!;
+      expect(found.items.map((item) => [item.label, item.insert])).toEqual([
+        [name, undefined], ["--oneline", " --oneline "], ["--all --long", " --all --long "],
+      ]);
+      expect(found.remove).toBe(0);
+    }
+    expect((await list("ls --o", aliases))?.items.map((row) => row.insert)).toEqual(["--oneline "]);
+    expect(await list("ls --dir", aliases)).toBeNull();
+    aliases.set("ls", "no-page-tool");
+    expect(await list("ls", aliases)).toBeNull();
+    expect((await list("ls"))?.items.at(-1)?.insert).toBe(" --directory */ ");
+  });
+
+  test("alias subcommands constrain examples and take precedence when a real spec has candidates", async () => {
+    pages("sub-alias", {
+      xtool: [["List all", "xtool list --all"], ["Sorted list", "xtool list --sort --verbose"], ["Stop all", "xtool stop --all"]],
+      ytool: [["Stop it", "ytool stop"]],
+    });
+    const aliases = parseAliases("xl=xtool --verbose list\ny=ytool");
+    expect((await list("xl", aliases))?.items.map((row) => row.label)).toEqual(["xl", "--all"]);
+    expect(await list("xl --unknown ", aliases)).toBeNull();
+    expect((await list("y", aliases))?.items.map((row) => row.label)).toEqual(["y", "start"]);
   });
 
   test("no pages, no examples", async () => {

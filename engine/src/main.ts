@@ -5,7 +5,7 @@ import { version } from "../package.json";
 import { carapaceStatus, checkCarapaceUpdate, installCarapace, removeCarapace, updateCarapace } from "./carapace";
 import { atuinDb } from "./history";
 import { appPath, atuinPaths, bundlePath, carapaceHome, ENGINE_SOCK, fileProblem, HELPER_SOCK, specsDir, tldrHome, userAliasesFile, userSpecsDir } from "./paths";
-import { installTldr, removeTldr, tldrStatus } from "./tldr";
+import { checkTldrUpdate, installTldr, removeTldr, tldrStatus } from "./tldr";
 
 const HELP = `figxit ${version}
 
@@ -19,6 +19,7 @@ Usage:
   figxit extras add aws     Download one. Also: extras remove aws
   figxit carapace check     Check for a new carapace without installing it
   figxit carapace update    Check for a new carapace now and write its completions again
+  figxit tldr check [--json]  Check for new tldr pages without installing them
   figxit --version   Print the version
 `;
 
@@ -354,7 +355,7 @@ async function extrasCommand(args: string[]): Promise<number> {
   const coverage = !carapace.installed ? "It offers completions for about 1,000 commands."
     : carapace.commands > 0 ? `This installation covers ${commandCount(carapace.commands)}.`
     : "This installation has no recorded command count.";
-  const list: { name: string; title: string; state: string; bytes: number; size: number; note?: string; info?: string }[] = [
+  const list: { name: string; title: string; state: string; bytes: number; size: number; note?: string; info?: string; revision?: string }[] = [
     ...extras(),
     {
       name: "carapace",
@@ -372,6 +373,7 @@ async function extrasCommand(args: string[]): Promise<number> {
       bytes: tldr.bytes,
       size: tldr.size,
       note: tldr.updated ? `Pages of ${tldr.updated}` : undefined,
+      revision: tldr.revision ?? undefined,
       info: `When Figxit finds nothing to complete, it shows examples from tldr-pages (CC BY 4.0). ${
         tldr.pages > 0 ? `This download covers ${commandCount(tldr.pages)}.` : "The English pages cover about 7,000 commands."
       }`,
@@ -380,7 +382,7 @@ async function extrasCommand(args: string[]): Promise<number> {
   if (action === "--json") {
     const { brandIcon, ICONS } = await import("./brands");
     const fallback = (name: string) => (name === "tldr" ? ICONS.example : { icon: "sf:cloud.fill", tint: name === "az" ? "0078D4" : "FF9900" });
-    const rows = list.map(({ name, title, state, bytes, size, note, info }) => ({ name, title, state, bytes, size, note, info, ...(brandIcon(name) ?? fallback(name)) }));
+    const rows = list.map(({ name, title, state, bytes, size, note, info, revision }) => ({ name, title, state, bytes, size, note, info, revision, ...(brandIcon(name) ?? fallback(name)) }));
     console.log(JSON.stringify(rows));
     return 0;
   }
@@ -427,6 +429,23 @@ async function carapaceCommand(args: string[]): Promise<number> {
   return error ? 1 : 0;
 }
 
+async function tldrCommand(args: string[]): Promise<number> {
+  if (args[0] !== "check" || args.length > 2 || (args.length === 2 && args[1] !== "--json")) {
+    console.error("Usage: figxit tldr check [--json]");
+    return 1;
+  }
+  try {
+    const result = await checkTldrUpdate();
+    console.log(args[1] === "--json" ? JSON.stringify(result) : result.updateAvailable
+      ? `Updated tldr pages dated ${result.latest} are available${result.version ? ` (installed: ${result.version})` : ""}.`
+      : `The tldr pages are up to date (${result.latest}).`);
+    return 0;
+  } catch (error) {
+    console.error(`figxit: ${error instanceof Error ? error.message : String(error)}`);
+    return 1;
+  }
+}
+
 const [command, argument] = process.argv.slice(2);
 switch (command) {
   case "daemon":
@@ -447,6 +466,8 @@ switch (command) {
     process.exit(await extrasCommand(process.argv.slice(3)));
   case "carapace":
     process.exit(await carapaceCommand(process.argv.slice(3)));
+  case "tldr":
+    process.exit(await tldrCommand(process.argv.slice(3)));
   case "doctor":
     process.exit(await doctor(process.argv.includes("--app"), process.argv.includes("--json")));
   case "--version":

@@ -29,6 +29,17 @@ export const figxit: Spec = {
         { name: "update", description: "Install the latest release and regenerate completions" },
       ],
     },
+    {
+      name: "tldr",
+      description: "Manage Figxit's downloaded tldr pages",
+      subcommands: [
+        {
+          name: "check",
+          description: "Check for new pages without installing them",
+          options: [{ name: "--json", description: "Print the result as JSON" }],
+        },
+      ],
+    },
   ],
   options: [
     { name: ["--version", "-v"], description: "Print the version" },

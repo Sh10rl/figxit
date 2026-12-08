@@ -197,3 +197,65 @@ test("doctor reports the running engine's Atuin database even when invoked with 
     rmSync(work, { recursive: true, force: true });
   }
 });
+
+test("tldr check compares the live English pages checksum without installing or recording a check", () => {
+  const work = mkdtempSync(join(tmpdir(), "figxit-tldr-check-"));
+  try {
+    const home = join(work, "tldr");
+    const env = { ...pinnedEnv(work), FIGXIT_TLDR_HOME: home };
+    const installed = "a".repeat(64);
+    const changed = "b".repeat(64);
+    const date = "2026-03-14";
+    const transport = join(work, "tldr-release.js");
+    const log = join(work, "requests");
+    const release = "https://api.github.com/repos/tldr-pages/tldr/releases/latest";
+    const sums = "https://fixture.invalid/tldr.sha256sums";
+    writeFileSync(transport, `
+      import { appendFileSync } from "node:fs";
+      globalThis.fetch = async (input, init) => {
+        const request = new Request(input, init);
+        appendFileSync(${JSON.stringify(log)}, request.url + "\\n");
+        if (request.url === ${JSON.stringify(release)} && request.headers.get("cache-control")?.includes("no-cache")) {
+          const assets = ["tldr-pages.en.zip", "tldr.sha256sums"].map(name => ({
+            name, size: 100, updated_at: "${date}T12:34:56Z", browser_download_url: "https://fixture.invalid/" + name,
+          }));
+          return Response.json({ assets });
+        }
+        if (request.url === ${JSON.stringify(sums)}) return new Response(process.env.FIXTURE_SUM + "  tldr-pages.en.zip\\n");
+        throw new Error("Unexpected request: " + request.url);
+      };
+    `);
+    const check = (sum: string, json = true) => {
+      writeFileSync(log, "");
+      const r = Bun.spawnSync([process.execPath, "--preload", transport, cli, "tldr", "check", ...(json ? ["--json"] : [])], {
+        env: { ...env, FIXTURE_SUM: sum },
+      });
+      return { code: r.exitCode, out: r.stdout.toString().trim(), err: r.stderr.toString(), requests: readFileSync(log, "utf8") };
+    };
+    expect(check(changed)).toMatchObject({ code: 1, out: "", err: expect.stringMatching(/not (installed|downloaded)/i), requests: "" });
+    mkdirSync(home);
+    const state = JSON.stringify({ sha256: installed, latest: installed, updated: date, checkedAt: Date.now() });
+    writeFileSync(join(home, "state.json"), state);
+    const pages = '{"ls":[["List files","ls"]]}';
+    writeFileSync(join(home, "pages.json"), pages);
+    const requests = `${release}\n${sums}\n`;
+    for (const [sum, updateAvailable] of [[changed, true], [installed, false]] as const) {
+      const r = check(sum);
+      expect(r).toMatchObject({ code: 0, requests });
+      expect(JSON.parse(r.out)).toEqual({ version: date, latest: date, revision: installed, updateAvailable });
+      const human = check(sum, false);
+      expect(human).toMatchObject({ code: 0, requests });
+      expect(human.out).toContain(date);
+      expect(human.out).toContain(updateAvailable ? "available" : "up to date");
+    }
+    expect(check("invalid")).toMatchObject({ code: 1, out: "", err: expect.stringContaining("checksum"), requests });
+    expect(readFileSync(join(home, "state.json"), "utf8")).toBe(state);
+    expect(readFileSync(join(home, "pages.json"), "utf8")).toBe(pages);
+    const extras = Bun.spawnSync([process.execPath, cli, "extras", "--json"], { env });
+    expect(extras.exitCode).toBe(0);
+    const rows: { name: string; revision?: string }[] = JSON.parse(extras.stdout.toString());
+    expect(rows.filter(row => row.revision !== undefined).map(row => [row.name, row.revision])).toEqual([["tldr", installed]]);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});

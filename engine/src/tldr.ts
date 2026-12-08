@@ -20,8 +20,8 @@ const DOWNLOAD_TIMEOUT_MS = 120_000;
 const PLATFORMS = process.platform === "linux" ? ["linux", "common", "osx"] : ["osx", "common", "linux"];
 const NAME = /^[\w@.+-]+$/;
 const PLACEHOLDER = /\{\{(.*?)\}\}/g;
-/** `{{[-x|--extract]}}`, `{{[ls|list]}}`: the page lets the reader pick the short or the long name. */
-const NAME_CHOICE = /^\[([^|\]\s]+(?:\|[^|\]\s]+)+)\]$/;
+/** TLDR alternatives can contain several literal words, e.g. `{{[-al|--all --long]}}`. */
+const NAME_CHOICE = /^\[(?:[\w./:@+= -]+\|)+([\w./:@+= -]+)\]$/;
 /** A mnemonic letter in a description, like `[c]reate` or `E[x]tract`. */
 const MNEMONIC = /(?<=[\p{L}\p{N}])\[([\p{L}\p{N}]+)\]|\[([\p{L}\p{N}]+)\](?=[\p{L}\p{N}])/gu;
 
@@ -40,6 +40,7 @@ interface State {
 export interface TldrStatus {
   installed: boolean;
   updated: string | null;
+  revision: string | null;
   outdated: boolean;
   bytes: number;
   size: number;
@@ -79,6 +80,7 @@ export function tldrStatus(): TldrStatus {
   return {
     installed,
     updated: installed ? (state.updated ?? null) : null,
+    revision: installed ? (state.sha256 ?? null) : null,
     outdated: installed && state.latest !== undefined && state.latest !== state.sha256,
     bytes: state.bytes ?? 3_500_000,
     size,
@@ -127,7 +129,7 @@ export function renderExample(command: string): Rendered {
     const inner = match[1]!;
     const choice = NAME_CHOICE.exec(inner);
     if (choice) {
-      text += choice[1]!.split("|").at(-1)!;
+      text += choice[1]!.trim();
       continue;
     }
     if (first < 0) first = text.length;
@@ -184,23 +186,35 @@ export function tldrPage(name: string): Example[] | null {
 }
 
 /**
- * Rows for the examples of `command` that go on from the typed `words` and the `prefix` of the next
- * word. Each row shows the example from that word on and inserts it up to its first placeholder.
- * With `lead`, the cursor sits right after the command name: every example is listed, and the
- * insertion starts with the space.
+ * Match the expanded command line. `aliasArgs` counts leading arguments supplied by the alias.
+ * `lead` means the cursor is still at the command name, so insert a space before the example.
  */
-export function tldrExamples(command: string | undefined, words: string[], prefix: string, lead = false): Candidate[] {
+export function tldrExamples(words: string[], prefix: string, aliasArgs: number, lead: boolean): Candidate[] {
+  const command = words[0];
   const page = command === undefined ? null : tldrPage(command);
   if (!page) return [];
   const rows: Candidate[] = [];
   const seen = new Set<string>();
-  for (const [description, raw] of page) {
+  example: for (const [description, raw] of page) {
     const { text, dim, fixed } = renderExample(raw);
     const head = text.slice(0, fixed);
     const tokens = [...head.matchAll(/\S+/g)];
-    if (tokens[0]?.[0] !== command || tokens.length < words.length) continue;
-    if (tokens.slice(1, words.length).some((token, index) => token[0] !== words[index + 1])) continue;
-    const next = tokens[words.length];
+    if (tokens[0]?.[0] !== command) continue;
+    let at = 1;
+    let options = true;
+    for (let i = 1; i < words.length; i++) {
+      const word = words[i]!;
+      if (word === "--") options = false;
+      if (tokens[at]?.[0] === word) {
+        at++;
+        continue;
+      }
+      // An example can omit switches supplied by the alias. Keep subcommands, operands and every
+      // word typed by the user, and don't offer a suffix that would insert the same switch twice.
+      if (i > aliasArgs || !options || !word.startsWith("-") || word === "-" ||
+          tokens.some((token, j) => j > at && token[0] === word)) continue example;
+    }
+    const next = tokens[at];
     if (!lead && (!next || !next[0].startsWith(prefix))) continue;
     const start = next?.index ?? head.length;
     const ends = fixed === text.length || /\s$/.test(head);
@@ -241,11 +255,26 @@ async function latestRelease(): Promise<Release> {
   const archive = assets.find((asset) => asset.name === ARCHIVE);
   const sums = assets.find((asset) => asset.name === SUMS);
   if (!archive || !sums) throw new Error("the tldr release has no English pages");
-  const listed = await fetch(sums.browser_download_url, { signal: AbortSignal.timeout(30_000) });
+  const listed = await fetch(sums.browser_download_url, { headers: { "Cache-Control": "no-cache" }, signal: AbortSignal.timeout(30_000) });
   if (!listed.ok) throw new Error(`checksum download failed: HTTP ${listed.status}`);
   const sha256 = new RegExp(`^([0-9a-f]{64})\\s+${ARCHIVE.replaceAll(".", "\\.")}$`, "m").exec(await listed.text())?.[1];
   if (!sha256) throw new Error(`no checksum for ${ARCHIVE}`);
   return { sha256, url: archive.browser_download_url, bytes: archive.size, updated: archive.updated_at.slice(0, 10) };
+}
+
+/** Check the published English archive checksum without downloading pages or advancing the daily timer. */
+export async function checkTldrUpdate() {
+  const file = pagesFile();
+  if (!existsSync(file)) throw new Error("tldr pages are not downloaded. Run figxit extras add tldr");
+  const release = await latestRelease();
+  if (!existsSync(file)) throw new Error("tldr pages were removed during the check");
+  const state = readState();
+  return {
+    version: state.updated ?? null,
+    latest: release.updated,
+    revision: state.sha256 ?? null,
+    updateAvailable: state.sha256 !== release.sha256,
+  };
 }
 
 async function installPages(release: Release): Promise<void> {

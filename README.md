@@ -230,12 +230,17 @@ This carapace is Figxit's own copy in `~/.local/state/figxit/carapace`, apart fr
 
 When Figxit finds nothing to complete, it lists the command's examples from [tldr-pages](https://tldr.sh). Type `xip` and the list shows `--expand path/to/file.xip`; type `tar x` and it shows the `tar x…` examples. Placeholders are dimmed. Tab inserts the example up to its first placeholder, so you type the file or value next. Enter still runs the line as you typed it.
 
+Examples follow shell aliases: if `ls` expands to `eza --group-directories-first`, Figxit shows examples for `eza` and keeps `ls` on the command line.
+
 ```bash
 figxit extras add tldr      # download the English pages (3.4 MB)
+figxit tldr check           # check for updated pages without installing them
 figxit extras remove tldr   # remove them
 ```
 
 Figxit keeps its own copy of the pages in `~/.local/state/figxit/tldr`, apart from any tldr client you install, and never reads or changes that client's files. Pages for macOS come first, then the common ones, then Linux. Once a day Figxit compares the published checksum with its copy and downloads the pages again when they changed.
+
+In **Settings > Extra completions**, **Check for Updates** compares the installed English pages with the checksum from the official tldr-pages release. Click **Update** to download changed pages.
 
 ## Panes, editors, and Accessibility
 

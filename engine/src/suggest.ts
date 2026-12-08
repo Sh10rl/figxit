@@ -204,18 +204,17 @@ function examples(buffer: string, cursor: number, aliases?: Aliases): Suggestion
   const parsed = scan(buffer.slice(0, cursor));
   if (parsed.quoted) return null;
   const words = commandWords(parsed.segments[parsed.segments.length - 1]!);
-  if (words.length === 0) {
-    // Right after the command name: a Run row, then every example from the space on.
-    const name = parsed.prefix;
-    if (!COMMAND.test(name) || keyword(name)) return null;
-    const rows = tldrExamples(name, [name], "", true);
-    if (rows.length === 0) return null;
-    const run: Candidate = { label: name, detail: "Run", score: 0, icon: "sf:return", tint: "3A3A3C", run: true };
+  const lead = words.length === 0;
+  if (lead && (!COMMAND.test(parsed.prefix) || keyword(parsed.prefix))) return null;
+  const typed = lead ? [parsed.prefix] : words;
+  const expanded = expandCommandWords(typed, aliases);
+  const rows = tldrExamples(expanded, lead ? "" : parsed.prefix, expanded.length - typed.length, lead);
+  if (rows.length === 0) return null;
+  if (lead) {
+    const run: Candidate = { label: parsed.prefix, detail: "Run", score: 0, icon: "sf:return", tint: "3A3A3C", run: true };
     return { items: [run, ...rows].slice(0, MAX_ITEMS), remove: 0, tokenStart: cursor, lead: 1 };
   }
-  const expanded = expandCommandWords(words, aliases);
-  const rows = tldrExamples(expanded[0], expanded, parsed.prefix);
-  return rows.length ? { items: rows.slice(0, MAX_ITEMS), remove: cursor - parsed.tokenStart, tokenStart: parsed.tokenStart } : null;
+  return { items: rows.slice(0, MAX_ITEMS), remove: cursor - parsed.tokenStart, tokenStart: parsed.tokenStart };
 }
 
 async function completions(
@@ -228,7 +227,7 @@ async function completions(
 ): Promise<Result> {
   const base = await inside(await complete(buffer, cursor, cwd, history, now, aliases), buffer, cursor, cwd, history, now, aliases);
   const head = buffer.slice(0, cursor);
-  if (cursor !== buffer.length || !COMMAND.test(head) || keyword(head) || !(await loadSpec(head))) return base;
+  if (cursor !== buffer.length || !COMMAND.test(head) || keyword(head) || (aliases?.get(head) === undefined && !(await loadSpec(head)))) return base;
 
   const next = await complete(`${head} `, cursor + 1, cwd, history, now, aliases);
   const ahead = (list: Suggestion | null): Suggestion | null => {
