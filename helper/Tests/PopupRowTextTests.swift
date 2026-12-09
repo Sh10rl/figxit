@@ -71,7 +71,7 @@ final class PopupRowTextTests: XCTestCase {
             defer { NSGraphicsContext.restoreGraphicsState() }
             NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
             text.draw(in: NSRect(x: m.inset, y: 0, width: CGFloat(listWidth) - 2 * m.inset, height: m.rowHeight),
-                      active: true, expansion: nil, progress: 0)
+                      active: true, expansion: nil)
         }
         return (0..<listWidth).map { x in
             (0..<height).reduce(0) { $0 + Int(pixels[4 * ($1 * listWidth + x) + 3]) }

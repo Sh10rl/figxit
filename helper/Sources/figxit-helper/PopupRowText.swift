@@ -26,14 +26,11 @@ struct PopupRowText {
         fileprivate let detailTop: CGFloat
     }
 
-    func isTruncated(at width: CGFloat) -> Bool {
-        (label != nil || detail != nil) && (width < preferredWidth || label?.multiline == true || detail?.multiline == true)
-    }
-
     func expansion(at width: CGFloat) -> Expansion? {
-        guard isTruncated(at: width) else { return nil }
+        guard label != nil || detail != nil,
+              width < preferredWidth || label?.multiline == true || detail?.multiline == true else { return nil }
         let available = max(1, width - chrome)
-        // A fitting label never moves or fades; only lay it out again if its text changes shape.
+        // Keep a fitting label on the first line when the description wraps below it.
         let wrappedLabel = label.flatMap { $0.multiline || $0.size.width > available ? Wrapped($0, width: available) : nil }
         let wrappedDetail = detail.map { Wrapped($0, width: available) }
         let firstHeight = wrappedLabel?.firstHeight ?? label?.size.height ?? wrappedDetail!.firstHeight
@@ -45,7 +42,7 @@ struct PopupRowText {
                          detail: wrappedDetail, top: top, detailTop: detailTop)
     }
 
-    func draw(in row: NSRect, active: Bool, expansion: Expansion?, progress: CGFloat) {
+    func draw(in row: NSRect, active: Bool, expansion: Expansion?) {
         let left = row.minX + metrics.labelOffset
         let right = row.maxX - Self.trailingInset
         guard right > left, row.height > 0 else { return }
@@ -53,41 +50,21 @@ struct PopupRowText {
         defer { NSGraphicsContext.restoreGraphicsState() }
         NSBezierPath(rect: NSRect(x: left, y: row.minY, width: right - left, height: row.height)).addClip()
 
-        let p = expansion == nil ? 0 : min(1, max(0, progress))
         let midY = row.minY + metrics.rowHeight / 2
         let labelWidth = min(label?.size.width ?? 0, right - left)
-        if expansion?.label == nil {
+        if let expansion, let wrappedLabel = expansion.label {
+            wrappedLabel.draw(at: NSPoint(x: left, y: row.minY + expansion.top))
+        } else {
             label?.drawLine(x: left, midY: midY, width: labelWidth, active: active)
         }
-        if p < 1 {
-            withOpacity(1 - p) {
-                if expansion?.label != nil {
-                    label?.drawLine(x: left, midY: midY, width: labelWidth, active: active)
-                }
-                if let detail {
-                    let width = min(detail.size.width, right - left - labelWidth - gap)
-                    if width >= detail.size.width || width >= 24 {
-                        detail.drawLine(x: right - width, midY: midY, width: width, active: active)
-                    }
-                }
+        if let expansion {
+            expansion.detail?.draw(at: NSPoint(x: left, y: row.minY + expansion.detailTop))
+        } else if let detail {
+            let width = min(detail.size.width, right - left - labelWidth - gap)
+            if width >= detail.size.width || width >= 24 {
+                detail.drawLine(x: right - width, midY: midY, width: width, active: active)
             }
         }
-        if let expansion, p > 0 {
-            withOpacity(p) {
-                expansion.label?.draw(at: NSPoint(x: left, y: row.minY + expansion.top))
-                expansion.detail?.draw(at: NSPoint(x: left, y: row.minY + expansion.detailTop))
-            }
-        }
-    }
-
-    private func withOpacity(_ opacity: CGFloat, _ draw: () -> Void) {
-        guard opacity < 1, let context = NSGraphicsContext.current?.cgContext else { return draw() }
-        context.saveGState()
-        context.setAlpha(opacity)
-        context.beginTransparencyLayer(auxiliaryInfo: nil)
-        draw()
-        context.endTransparencyLayer()
-        context.restoreGState()
     }
 
     /// A collapsed line and its original text. The same NSString drawing options measure and paint it.
@@ -140,7 +117,7 @@ struct PopupRowText {
         }
     }
 
-    /// TextKit retains the line fragments and glyphs measured for this width throughout the animation.
+    /// Retain the measured glyph layout while this row is highlighted.
     fileprivate final class Wrapped {
         private let storage: NSTextStorage
         private let layout = NSLayoutManager()

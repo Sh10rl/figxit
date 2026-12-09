@@ -156,15 +156,10 @@ final class ListView: NSView {
     private(set) var selected = -1
     private var measuredWidth: CGFloat?
     private var expansion: PopupRowText.Expansion?
-    private(set) var progress: CGFloat = 0
 
-    var expandableItem: Item? {
-        guard let measuredWidth, selected >= 0, rows[selected].isTruncated(at: measuredWidth) else { return nil }
-        return rows[selected].item
-    }
-    var collapsedHeight: CGFloat { CGFloat(rows.count) * metrics.rowHeight + 2 * metrics.inset }
-    var extraHeight: CGFloat { expansion?.extraHeight ?? 0 }
-    var contentHeight: CGFloat { collapsedHeight + progress * extraHeight }
+    var selectedItem: Item? { rows.indices.contains(selected) ? rows[selected].item : nil }
+    private var extraHeight: CGFloat { expansion?.extraHeight ?? 0 }
+    var contentHeight: CGFloat { CGFloat(rows.count) * metrics.rowHeight + 2 * metrics.inset + extraHeight }
 
     override var isFlipped: Bool { true }
 
@@ -179,7 +174,8 @@ final class ListView: NSView {
     func highlight(_ index: Int, at width: CGFloat) {
         let index = rows.indices.contains(index) ? index : -1
         guard selected != index || measuredWidth != width else { return }
-        if measuredWidth == width && progress == 0 {
+        let nextExpansion = index < 0 ? nil : rows[index].expansion(at: width)
+        if measuredWidth == width && expansion == nil && nextExpansion == nil {
             if rows.indices.contains(selected) { setNeedsDisplay(rowRect(selected)) }
             if index >= 0 { setNeedsDisplay(rowRect(index)) }
         } else {
@@ -187,27 +183,13 @@ final class ListView: NSView {
         }
         selected = index
         measuredWidth = width
-        expansion = nil
+        expansion = nextExpansion
     }
 
-    func reveal(_ value: CGFloat) {
-        // Fast navigation only tests the single-line fit. Lay out the full text once the dwell ends.
-        if value == 0 {
-            expansion = nil
-        } else if expansion == nil, let measuredWidth, selected >= 0 {
-            expansion = rows[selected].expansion(at: measuredWidth)
-        }
-        guard value != progress else { return }
-        progress = value
-        needsDisplay = true
-    }
-
-    /// A still image shows the highlighted row as it looks after the dwell and animation.
     convenience init(previewing items: [Item]) {
         self.init(frame: .zero)
         setItems(items, metrics: .current)
         highlight(0, at: preferredWidth)
-        reveal(1)
         setFrameSize(NSSize(width: preferredWidth, height: contentHeight))
     }
 
@@ -234,9 +216,8 @@ final class ListView: NSView {
     }
 
     func rowRect(_ index: Int) -> NSRect {
-        let extra = progress * extraHeight
-        return NSRect(x: metrics.inset, y: metrics.inset + CGFloat(index) * metrics.rowHeight + (index > selected ? extra : 0),
-                      width: bounds.width - 2 * metrics.inset, height: metrics.rowHeight + (index == selected ? extra : 0))
+        NSRect(x: metrics.inset, y: metrics.inset + CGFloat(index) * metrics.rowHeight + (index > selected ? extraHeight : 0),
+               width: bounds.width - 2 * metrics.inset, height: metrics.rowHeight + (index == selected ? extraHeight : 0))
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -254,58 +235,26 @@ final class ListView: NSView {
             }
             let firstLine = NSRect(x: row.minX, y: row.minY, width: row.width, height: metrics.rowHeight)
             drawIcon(text.item, in: firstLine)
-            text.draw(in: row, active: active, expansion: active ? expansion : nil, progress: active ? progress : 0)
+            text.draw(in: row, active: active, expansion: active ? expansion : nil)
         }
     }
 }
 
-/// Repositioning the panel or refreshing the same highlighted candidate must not restart its dwell.
-struct PopupDisclosure {
-    static let delay: TimeInterval = 0.4
-    static let duration: TimeInterval = 0.18
-    private var target: Item?
-    private var startsAt: TimeInterval = 0
-
-    mutating func focus(_ item: Item?, now: TimeInterval) -> Bool {
-        guard target != item else { return false }
-        target = item
-        startsAt = now + Self.delay
-        return true
-    }
-
-    func progress(at now: TimeInterval, reduceMotion: Bool) -> CGFloat {
-        guard target != nil, now >= startsAt else { return 0 }
-        if reduceMotion { return 1 }
-        let t = CGFloat(min(1, (now - startsAt) / Self.duration))
-        return t * t * (3 - 2 * t)
-    }
-}
-
-/// AppKit screen coordinates. Interpolating the two fitted frames avoids a jump halfway through
-/// expansion if the full row only fits above the caret.
 struct PopupAnchor {
     let x: CGFloat
     let below: CGFloat
     let above: CGFloat
     let visible: CGRect
 
-    private func fitted(width: CGFloat, height: CGFloat) -> NSRect {
+    func frame(for size: NSSize) -> NSRect {
         let bottomEdge = min(visible.maxY, max(visible.minY, below))
         let topEdge = min(visible.maxY, max(visible.minY, above))
         let lowerRoom = bottomEdge - visible.minY
         let upperRoom = visible.maxY - topEdge
-        let useLower = height <= lowerRoom || (height > upperRoom && lowerRoom >= upperRoom)
-        let h = min(height, useLower ? lowerRoom : upperRoom)
-        return NSRect(x: max(visible.minX, min(x, visible.maxX - width)),
-                      y: useLower ? bottomEdge - h : topEdge, width: width, height: h)
-    }
-
-    func frame(width: CGFloat, collapsed: CGFloat, extra: CGFloat, progress: CGFloat) -> NSRect {
-        let start = fitted(width: width, height: collapsed)
-        guard extra > 0, progress > 0 else { return start }
-        let end = fitted(width: width, height: collapsed + extra)
-        return NSRect(x: start.minX, y: start.minY + (end.minY - start.minY) * progress,
-                      width: width, height: start.height + (end.height - start.height) * progress)
+        let useLower = size.height <= lowerRoom || (size.height > upperRoom && lowerRoom >= upperRoom)
+        let h = min(size.height, useLower ? lowerRoom : upperRoom)
+        return NSRect(x: max(visible.minX, min(x, visible.maxX - size.width)),
+                      y: useLower ? bottomEdge - h : topEdge, width: size.width, height: h)
     }
 }
 
@@ -314,8 +263,6 @@ final class PopupController {
     private let list = ListView()
     private let viewport = NSScrollView()
     private var anchor: PopupAnchor?
-    private var disclosure = PopupDisclosure()
-    private var revealTimer: Timer?
     private var glass: NSView?
     private var fallback: NSVisualEffectView?
     private var width: CGFloat = 0
@@ -381,10 +328,13 @@ final class PopupController {
         guard let visible = (Geometry.screen(containing: caret) ?? NSScreen.main)?.visibleFrame else { return hide() }
         anchor = PopupAnchor(x: placement.x, below: primary - placement.yBelow - 2,
                              above: primary - placement.yTop + 2, visible: visible)
+        let followSelection = opening || selected != list.selected ||
+            (items.indices.contains(selected) && items[selected] != list.selectedItem)
         list.setItems(items, metrics: metrics)
         let rounded = (list.preferredWidth / Self.widthStep).rounded(.up) * Self.widthStep
         width = min(visible.width, ListView.maxWidth, max(opening ? 0 : width, rounded))
-        highlight(selected)
+        list.highlight(selected, at: width)
+        fitPanel(followSelection: followSelection)
         guard opening else { return }
         panel.alphaValue = 0
         panel.orderFrontRegardless()
@@ -415,42 +365,14 @@ final class PopupController {
 
     func select(_ index: Int) {
         guard panel.isVisible, index != list.selected else { return }
-        highlight(index)
-    }
-
-    private func highlight(_ index: Int) {
-        let moved = list.selected != index
         list.highlight(index, at: width)
-        let target = list.expandableItem
-        let changed = disclosure.focus(target, now: ProcessInfo.processInfo.systemUptime)
-        if changed {
-            revealTimer?.invalidate()
-            revealTimer = nil
-            if target != nil {
-                let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-                let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
-                    guard let self, self.revealTimer === timer else { return timer.invalidate() }
-                    let progress = self.disclosure.progress(at: ProcessInfo.processInfo.systemUptime, reduceMotion: reduceMotion)
-                    self.list.reveal(progress)
-                    self.fitPanel()
-                    if progress >= 1 {
-                        timer.invalidate()
-                        self.revealTimer = nil
-                    }
-                }
-                timer.fireDate = Date(timeIntervalSinceNow: PopupDisclosure.delay)
-                revealTimer = timer
-                RunLoop.main.add(timer, forMode: .common)
-            }
-        }
-        list.reveal(changed ? 0 : list.progress)
-        fitPanel(followSelection: moved || changed)
+        fitPanel(followSelection: true)
     }
 
-    private func fitPanel(followSelection: Bool = false) {
+    private func fitPanel(followSelection: Bool) {
         guard let anchor else { return }
-        let frame = anchor.frame(width: width, collapsed: list.collapsedHeight, extra: list.extraHeight, progress: list.progress)
         let size = NSSize(width: width, height: list.contentHeight)
+        let frame = anchor.frame(for: size)
         let resized = panel.frame.size != frame.size || list.frame.size != size
         if panel.frame != frame { panel.setFrame(frame, display: false) }
         if let content = panel.contentView, viewport.superview === content, viewport.frame != content.bounds {
@@ -470,10 +392,7 @@ final class PopupController {
     }
 
     func hide() {
-        revealTimer?.invalidate()
-        revealTimer = nil
-        _ = disclosure.focus(nil, now: 0)
-        list.reveal(0)
+        list.highlight(-1, at: width)
         anchor = nil
         panel.orderOut(nil)
         panel.alphaValue = 1
